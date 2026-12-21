@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Relay · concept C「接力」 · full-bleed master -->
+  <rect width="1024" height="1024" fill="#4F46E5"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="72" stroke-linecap="round">
+    <!-- arc from upper-left node toward lower-right, with a deliberate gap -->
+    <path d="M 352 352 A 240 240 0 0 1 560 430"/>
+    <path d="M 620 520 A 240 240 0 0 1 664 664"/>
+  </g>
+  <g fill="#FFFFFF">
+    <circle cx="320" cy="320" r="88"/>
+    <circle cx="704" cy="704" r="88"/>
+    <path d="M 742 626 L 806 704 L 700 730 Z"/>
+  </g>
+</svg>

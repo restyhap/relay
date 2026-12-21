@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Relay · concept B「层叠」 · full-bleed master -->
+  <rect width="1024" height="1024" fill="#4F46E5"/>
+  <g fill="#FFFFFF">
+    <rect x="272" y="280" width="480" height="112" rx="40" opacity="0.45"/>
+    <rect x="272" y="456" width="480" height="112" rx="40" opacity="0.70"/>
+    <rect x="272" y="632" width="480" height="112" rx="40" opacity="1"/>
+  </g>
+</svg>

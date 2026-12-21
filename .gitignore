@@ -1,0 +1,26 @@
+# macOS
+.DS_Store
+
+# Rust
+/target
+**/*.rs.bk
+
+# Node
+node_modules/
+dist/
+*.local
+
+# Tauri
+src-tauri/gen/
+src-tauri/target/
+
+# Logs / temp
+*.log
+/tmp/
+.build-logs/
+.ruff_cache/
+.openchamber/
+
+# Editors
+.vscode/
+.idea/

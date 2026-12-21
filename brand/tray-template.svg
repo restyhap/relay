@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <!-- Relay · macOS tray template · 三进一下出 · pure black + alpha only -->
+  <g fill="#000000">
+    <rect x="3.2" y="1.0" width="1.6" height="4.6" rx="0.8"/>
+    <rect x="7.2" y="1.0" width="1.6" height="4.6" rx="0.8"/>
+    <rect x="11.2" y="1.0" width="1.6" height="4.6" rx="0.8"/>
+    <rect x="3.2" y="4.8" width="9.6" height="1.6" rx="0.8"/>
+    <rect x="7.2" y="4.8" width="1.6" height="5.4" rx="0.8"/>
+    <path d="M 5.4 9.4 L 8 14.6 L 10.6 9.4 Z"/>
+  </g>
+</svg>

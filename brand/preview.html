@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relay · 品牌概念预览</title>
+<style>
+  :root{
+    --bg:#f6f7fb; --card:#ffffff; --ink:#0f172a; --muted:#64748b;
+    --line:#e2e8f0; --indigo:#4F46E5; --dark:#0B0F19;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}
+  header{padding:40px 32px 24px;max-width:1180px;margin:0 auto}
+  h1{margin:0 0 6px;font-size:26px;letter-spacing:-.02em}
+  .sub{color:var(--muted);margin:0}
+  main{max-width:1180px;margin:0 auto;padding:0 32px 64px}
+  section{margin-top:36px}
+  h2{font-size:15px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);
+     margin:0 0 14px;font-weight:600}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:18px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:20px}
+  .card h3{margin:0 0 2px;font-size:17px}
+  .card .tag{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.04em;
+             color:var(--indigo);background:#eef2ff;border-radius:999px;padding:3px 9px;margin-left:8px;
+             vertical-align:2px}
+  .card p.desc{color:var(--muted);margin:6px 0 16px;font-size:13.5px}
+  .hero{display:flex;align-items:center;gap:22px;flex-wrap:wrap}
+  .hero img{width:176px;height:176px;border-radius:26px;display:block}
+  .ladder{display:flex;align-items:flex-end;gap:18px;flex-wrap:wrap}
+  .size{text-align:center;color:var(--muted);font-size:11px}
+  .size img{display:block;margin:0 auto 6px;image-rendering:auto}
+  .zoom16{image-rendering:pixelated}
+  .dark{background:var(--dark);border-color:#1e293b;color:#e2e8f0}
+  .dark .desc,.dark .size{color:#94a3b8}
+  .row{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}
+  .stage{display:flex;align-items:center;justify-content:center;min-height:120px;
+         border-radius:12px;border:1px solid var(--line)}
+  .stage.light{background:#ffffff}
+  .stage.darkbg{background:var(--dark);border-color:#1e293b}
+  .stage img{width:64px;height:64px}
+  .swatches{display:flex;gap:10px;flex-wrap:wrap}
+  .sw{width:120px;border-radius:12px;overflow:hidden;border:1px solid var(--line);background:#fff}
+  .sw .chip{height:64px}
+  .sw .meta{padding:8px 10px;font-size:11px;color:var(--muted);font-family:ui-monospace,SFMono-Regular,monospace}
+  .traybars{display:grid;gap:12px}
+  .traybar{display:flex;align-items:center;gap:14px;height:34px;padding:0 14px;border-radius:9px;font-size:12px}
+  .traybar.light{background:#e9edf5;color:#334155}
+  .traybar.darkbg{background:#111827;color:#cbd5e1}
+  .traybar img{display:block}
+  .traybar .spacer{flex:1}
+  .traybar .clock{font-variant-numeric:tabular-nums;opacity:.75}
+  .checker{background-image:linear-gradient(45deg,#e5e7eb 25%,transparent 25%),
+      linear-gradient(-45deg,#e5e7eb 25%,transparent 25%),
+      linear-gradient(45deg,transparent 75%,#e5e7eb 75%),
+      linear-gradient(-45deg,transparent 75%,#e5e7eb 75%);
+    background-size:16px 16px;background-position:0 0,0 8px,8px -8px,-8px 0}
+  ul.notes{color:var(--muted);font-size:13.5px;padding-left:20px;margin:8px 0 0}
+  code{font-family:ui-monospace,SFMono-Regular,monospace;font-size:12.5px;
+       background:#f1f5f9;padding:1px 5px;border-radius:5px}
+  footer{max-width:1180px;margin:0 auto;padding:0 32px 48px;color:var(--muted);font-size:12.5px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Relay · 品牌概念预览</h1>
+  <p class="sub">2026-11-22 · 方案 A「三进一」/ B「层叠」/ C「接力」· 全部为矢量母版渲染，可无损重出任意尺寸</p>
+</header>
+
+<main>
+  <section>
+    <h2>概念对比</h2>
+    <div class="grid">
+
+      <div class="card">
+        <h3>A 三进一 <span class="tag">已选</span></h3>
+        <p class="desc">三个分支在上，汇聚成一个向下的箭头：多模型 → 一条链路。纵向构图在托盘与任务栏里更稳，16px 仍能看出三条分支与箭头。</p>
+        <div class="hero">
+          <img src="concept-a-1024.png" alt="概念 A 大图">
+          <div class="ladder">
+            <div class="size"><img src="concept-a-128.png" width="128" height="128" alt="">128</div>
+            <div class="size"><img src="concept-a-64.png" width="64" height="64" alt="">64</div>
+            <div class="size"><img src="concept-a-32.png" width="32" height="32" alt="">32</div>
+            <div class="size"><img src="concept-a-16.png" width="16" height="16" alt="">16</div>
+            <div class="size"><img class="zoom16" src="concept-a-16.png" width="64" height="64" alt="">16 ×4</div>
+          </div>
+        </div>
+        <div class="row">
+          <div class="stage light"><img src="concept-a-256.png" alt=""></div>
+          <div class="stage darkbg"><img src="concept-a-256.png" alt=""></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>B 层叠</h3>
+        <p class="desc">三层卡片，透明度递减，最上层高亮：呼应 A/B/C 分层与「权重」。小尺寸像三条横杠，语义偏弱。</p>
+        <div class="hero">
+          <img src="concept-b-1024.png" alt="概念 B 大图">
+          <div class="ladder">
+            <div class="size"><img src="concept-b-128.png" width="128" height="128" alt="">128</div>
+            <div class="size"><img src="concept-b-64.png" width="64" height="64" alt="">64</div>
+            <div class="size"><img src="concept-b-32.png" width="32" height="32" alt="">32</div>
+            <div class="size"><img src="concept-b-16.png" width="16" height="16" alt="">16</div>
+            <div class="size"><img class="zoom16" src="concept-b-16.png" width="64" height="64" alt="">16 ×4</div>
+          </div>
+        </div>
+        <div class="row">
+          <div class="stage light"><img src="concept-b-256.png" alt=""></div>
+          <div class="stage darkbg"><img src="concept-b-256.png" alt=""></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>C 接力</h3>
+        <p class="desc">两个节点 + 一段带缺口的弧线：表达交接与回退。概念有趣，但 16px 下缺口容易糊成断线。</p>
+        <div class="hero">
+          <img src="concept-c-1024.png" alt="概念 C 大图">
+          <div class="ladder">
+            <div class="size"><img src="concept-c-128.png" width="128" height="128" alt="">128</div>
+            <div class="size"><img src="concept-c-64.png" width="64" height="64" alt="">64</div>
+            <div class="size"><img src="concept-c-32.png" width="32" height="32" alt="">32</div>
+            <div class="size"><img src="concept-c-16.png" width="16" height="16" alt="">16</div>
+            <div class="size"><img class="zoom16" src="concept-c-16.png" width="64" height="64" alt="">16 ×4</div>
+          </div>
+        </div>
+        <div class="row">
+          <div class="stage light"><img src="concept-c-256.png" alt=""></div>
+          <div class="stage darkbg"><img src="concept-c-256.png" alt=""></div>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <section>
+    <h2>方向对比</h2>
+    <div class="card">
+      <p class="desc">同一几何旋转 90°：横向读作「输入 → 输出」，纵向读作「多路汇入、向下交付」。纵向在方形图标里更稳，也更像漏斗/汇聚。</p>
+      <div class="row">
+        <div class="stage light" style="flex-direction:column;gap:10px;padding:16px">
+          <img src="concept-a-h-256.png" width="128" height="128" alt="横向旧版" style="border-radius:18px">
+          <span class="size">横向 · 旧版（留档）</span>
+        </div>
+        <div class="stage light" style="flex-direction:column;gap:10px;padding:16px">
+          <img src="concept-a-256.png" width="128" height="128" alt="纵向新版" style="border-radius:18px">
+          <span class="size">纵向 · 新版（已选）</span>
+        </div>
+      </div>
+      <div class="ladder" style="margin-top:16px">
+        <div class="size"><img src="concept-a-h-64.png" width="64" height="64" alt="">横向 64</div>
+        <div class="size"><img src="concept-a-64.png" width="64" height="64" alt="">纵向 64</div>
+        <div class="size"><img class="zoom16" src="concept-a-16.png" width="64" height="64" alt="">纵向 16 ×4</div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Windows / Linux 圆角版（方案 A）</h2>
+    <div class="card">
+      <p class="desc">macOS 使用全出血方形由系统遮罩；Windows / Linux 使用带透明内边距的圆角版本，避免桌面显示为大色块。</p>
+      <div class="ladder">
+        <div class="size"><img class="checker" src="concept-a-app-256.png" width="160" height="160" alt="">256</div>
+        <div class="size"><img class="checker" src="concept-a-app-128.png" width="96" height="96" alt="">128</div>
+        <div class="size"><img class="checker" src="concept-a-app-64.png" width="64" height="64" alt="">64</div>
+        <div class="size"><img class="checker" src="concept-a-app-32.png" width="32" height="32" alt="">32</div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>托盘模拟（macOS 模板图）</h2>
+    <div class="card">
+      <p class="desc">模板图只含纯黑 + alpha，由系统自动反色。下面模拟浅色 / 深色菜单栏；深色一侧用 CSS 反色近似。</p>
+      <div class="traybars">
+        <div class="traybar light">
+          <img src="tray-template-16.png" width="16" height="16" alt="">
+          <span>Relay</span>
+          <span class="spacer"></span>
+          <span class="clock">周五 11:50</span>
+        </div>
+        <div class="traybar darkbg">
+          <img src="tray-template-16.png" width="16" height="16" alt="" style="filter:invert(1)">
+          <span>Relay</span>
+          <span class="spacer"></span>
+          <span class="clock">周五 11:50</span>
+        </div>
+      </div>
+      <div class="ladder" style="margin-top:18px">
+        <div class="size"><img src="tray-template-16.png" width="16" height="16" alt="">16</div>
+        <div class="size"><img src="tray-template-32.png" width="32" height="32" alt="">32</div>
+        <div class="size"><img class="zoom16" src="tray-template-16.png" width="64" height="64" alt="">16 ×4</div>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>色板</h2>
+    <div class="swatches">
+      <div class="sw"><div class="chip" style="background:#4F46E5"></div><div class="meta">#4F46E5 · 主色</div></div>
+      <div class="sw"><div class="chip" style="background:#0F172A"></div><div class="meta">#0F172A · 墨色</div></div>
+      <div class="sw"><div class="chip" style="background:#EEF2FF"></div><div class="meta">#EEF2FF · 浅底</div></div>
+      <div class="sw"><div class="chip" style="background:#0B0F19"></div><div class="meta">#0B0F19 · 深底</div></div>
+    </div>
+    <ul class="notes">
+      <li>主色只用于品牌与关键操作，不用大面积渐变。</li>
+      <li>深色界面用 <code>#EEF2FF</code> 作为反色前景，避免纯白刺眼。</li>
+      <li>托盘模板图禁止带颜色，否则 macOS 深色模式失效。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>怎么验收</h2>
+    <div class="card">
+      <ul class="notes">
+        <li>把浏览器缩放到 100%，看 16px 一行是否还能认出「三条线 → 箭头」。</li>
+        <li>把页面切到深色背景，确认白色标记不糊边。</li>
+        <li>在真实菜单栏截图里对比：是否能与 Chrome / VS Code / cc-switch 区分。</li>
+        <li>眯眼测试：只保留整体轮廓时，是否仍像一个「汇聚」符号。</li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<footer>
+  源文件：<code>concept-a.svg</code> / <code>concept-b.svg</code> / <code>concept-c.svg</code> / <code>tray-template.svg</code> ·
+  渲染：<code>rsvg-convert</code> · 所有 PNG 可由 SVG 无损重出
+</footer>
+</body>
+</html>

@@ -1,0 +1,27 @@
+[package]
+name = "relay-core"
+version.workspace = true
+edition.workspace = true
+description = "Relay core: OpenCode config discovery, JSONC parsing and model catalog extraction"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+jsonc-parser = { version = "0.34", features = ["serde"] }
+dirs = "6"
+reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls", "system-proxy", "stream"] }
+aes-gcm = "0.10"
+hkdf = "0.12"
+base64 = "0.23"
+getrandom = "0.4"
+zeroize = "1"
+jsonschema = "0.62"
+similar = "2"
+sha2 = "0.10"
+regex = "1"
+axum = "0.8"
+futures-util = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "time"] }
+
+[dev-dependencies]
+tempfile = "3"

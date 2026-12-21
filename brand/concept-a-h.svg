@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Relay · concept A2「曲线汇聚」 -->
+  <rect width="1024" height="1024" fill="#4F46E5"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="76" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M 232 336 H 384 C 448 336 468 382 490 430 L 512 474"/>
+    <path d="M 232 512 H 566"/>
+    <path d="M 232 688 H 384 C 448 688 468 642 490 594 L 512 550"/>
+  </g>
+  <g fill="#FFFFFF">
+    <rect x="500" y="474" width="86" height="76" rx="0"/>
+    <path d="M 552 408 L 716 512 L 552 616 Z"/>
+  </g>
+</svg>

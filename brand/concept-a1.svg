@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Relay · concept A「三进一」 · full-bleed master -->
+  <rect width="1024" height="1024" fill="#4F46E5"/>
+  <g fill="#FFFFFF">
+    <!-- three inputs -->
+    <rect x="224" y="320" width="278" height="64" rx="32"/>
+    <rect x="224" y="480" width="278" height="64" rx="32"/>
+    <rect x="224" y="640" width="278" height="64" rx="32"/>
+    <!-- vertical bus -->
+    <rect x="470" y="304" width="64" height="416" rx="32"/>
+    <!-- output stem -->
+    <rect x="470" y="480" width="238" height="64" rx="32"/>
+    <!-- arrow head -->
+    <path d="M688 408 L846 512 L688 616 Z"/>
+  </g>
+</svg>
