@@ -32,6 +32,8 @@ export function ModelTable({
   onReorder,
   droppableId,
   reorderable = false,
+  disablingModelId,
+  onDisableModel,
   removingModelId,
   onRemoveModel,
 }: {
@@ -47,6 +49,8 @@ export function ModelTable({
   droppableId: string;
   /** Whether dragging is allowed (e.g. off while a "free only" filter is on). */
   reorderable?: boolean;
+  disablingModelId?: string | null;
+  onDisableModel?: (modelId: string) => void;
   removingModelId?: string | null;
   onRemoveModel?: (modelId: string) => void;
 }) {
@@ -219,6 +223,64 @@ export function ModelTable({
             <Badge tone="accent">{t("retest.newModel")}</Badge>
           ) : null}
           {isFree(model) ? <Badge tone="ok">{t("table.free")}</Badge> : null}
+        </div>
+      );
+    },
+  });
+  columns.push({
+    key: "retest",
+    header: t("retest.column"),
+    min: 196,
+    grow: 1.2,
+    cellClassName: "retest-col",
+    render: (model) => {
+      const check = model.relay?.retest;
+      if (!check) {
+        return (
+          <div className="model-retest-cell">
+            <span className="muted retest-not-tested">{t("retest.notTested")}</span>
+          </div>
+        );
+      }
+      const tone =
+        check.status === "usable"
+          ? "ok"
+          : check.status === "unusable"
+            ? "danger"
+            : "warn";
+      return (
+        <div className="model-retest-cell">
+          <div className="model-retest-head">
+            <Badge tone={tone}>{t(`retest.status.${check.status}`)}</Badge>
+            {check.status === "unusable" && !model.disabled && onDisableModel ? (
+              <button
+                type="button"
+                className="link-btn retest-disable-btn"
+                disabled={disablingModelId != null}
+                title={t("retest.disableHint")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onDisableModel(model.id);
+                }}
+              >
+                {disablingModelId === model.id
+                  ? t("retest.disabling")
+                  : t("retest.disableModel")}
+              </button>
+            ) : null}
+          </div>
+          <span className="retest-model-meta muted">
+            {check.httpStatus != null ? `HTTP ${check.httpStatus} · ` : ""}
+            {check.latencyMs} ms
+            {check.attempts > 1
+              ? ` · ${t("retest.retryCount").replace("{n}", String(check.attempts - 1))}`
+              : ""}
+          </span>
+          {check.detail ? (
+            <span className="retest-model-detail" title={check.detail}>
+              {check.detail}
+            </span>
+          ) : null}
         </div>
       );
     },

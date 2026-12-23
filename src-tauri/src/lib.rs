@@ -9,7 +9,7 @@ use relay_core::{
     SnapshotMeta, SyncOutcome, WritePreview, WriteResult,
 };
 use std::path::{Path, PathBuf};
-use std::sync::{atomic::AtomicBool, Arc, Mutex};
+use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, WindowEvent};
@@ -525,14 +525,6 @@ fn export_config_redacted(
     relay_core::export_config_redacted(Path::new(&source_path), Path::new(&output_path))
 }
 
-#[tauri::command]
-async fn verify_free_models(
-    config_path: String,
-    provider_id: String,
-) -> Result<relay_core::FreeModelReport, String> {
-    relay_core::verify_free_models(Path::new(&config_path), &provider_id).await
-}
-
 // ---------- scoring workbench (weights / anchors / question bank) ----------
 
 // ---------- task-based evaluation (replaces the keyword leaderboard) ----------
@@ -775,47 +767,6 @@ async fn test_anchor_model(
     relay_core::run_anchor_check(Path::new(&config_path), &provider_id, &model_key).await
 }
 
-// ---------- background free-model verification ----------
-
-#[derive(Default)]
-struct FreeCheckJobs(Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<AtomicBool>>>>);
-
-#[tauri::command]
-async fn start_free_check(
-    app: tauri::AppHandle,
-    jobs: tauri::State<'_, FreeCheckJobs>,
-    config_path: String,
-    provider_id: String,
-) -> Result<String, String> {
-    use tauri::Emitter;
-    let job_id = relay_core::store::short_id("freecheck");
-    let cancel = Arc::new(AtomicBool::new(false));
-    jobs.0
-        .lock()
-        .map_err(|err| err.to_string())?
-        .insert(job_id.clone(), cancel.clone());
-
-    let app_handle = app.clone();
-    let jobs_map = jobs.0.clone();
-    let job_id_for_task = job_id.clone();
-    tauri::async_runtime::spawn(async move {
-        let sink: relay_core::free_check::ProgressSink = Arc::new(move |event| {
-            if let Some(window) = app_handle.get_webview_window("main") {
-                let _ = window.emit("free-check-event", &event);
-            }
-        });
-        let result =
-            relay_core::run_free_check(Path::new(&config_path), &provider_id, cancel, sink).await;
-        if let Err(err) = result {
-            eprintln!("relay: free check job {job_id_for_task} failed: {err}");
-        }
-        if let Ok(mut map) = jobs_map.lock() {
-            map.remove(&job_id_for_task);
-        }
-    });
-    Ok(job_id)
-}
-
 #[tauri::command]
 async fn ai_free_audit(
     app: tauri::AppHandle,
@@ -859,23 +810,6 @@ async fn ai_free_audit(
         docs.as_deref(),
     )
     .await
-}
-
-#[tauri::command]
-fn cancel_free_check(jobs: tauri::State<'_, FreeCheckJobs>, job_id: String) -> bool {
-    let cancelled = jobs
-        .0
-        .lock()
-        .map_err(|err| err.to_string())
-        .and_then(|map| {
-            map.get(&job_id)
-                .map(|cancel| {
-                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                    true
-                })
-                .ok_or_else(|| "任务不存在或已结束".to_string())
-        });
-    cancelled.is_ok()
 }
 
 #[derive(Clone)]
@@ -1740,7 +1674,6 @@ pub fn run() {
                 .build(),
         )
         .manage(GatewayState::default())
-        .manage(FreeCheckJobs::default())
         .manage(RetestJobs::default())
         .manage(EvalJobs::default())
         .setup(move |app| {
@@ -1847,7 +1780,6 @@ pub fn run() {
             vault_ids,
             secret_status,
             export_secret_to_file,
-            verify_free_models,
             update_score_weights,
             list_score_questions,
             save_score_question,
@@ -1858,8 +1790,6 @@ pub fn run() {
             test_anchor_model,
             upsert_score_anchor,
             delete_score_anchor,
-            start_free_check,
-            cancel_free_check,
             start_provider_retest,
             provider_retest_snapshot,
             ai_free_audit,

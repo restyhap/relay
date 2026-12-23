@@ -8,21 +8,22 @@
 //! 同时统计新增、保留、下架与恢复数量，保存任务报告供界面读取。
 
 use crate::probe::{
-    config_models_with_state, fetch_models, provider_endpoint,
+    classify_model_billing, config_models_with_state, fetch_models, probe_model_use_once,
+    provider_endpoint, ModelBilling, UseOutcome,
 };
 use crate::probe_guard;
 use crate::provider::{
-    apply_models, canonical_model_id, delisted_model_keys, update_model_relay_meta,
-    ModelRelayUpdate,
+    apply_models, canonical_model_id, delisted_model_keys, mark_verified_free,
+    update_model_relay_meta, ModelRelayUpdate,
 };
 use crate::secrets::{resolve_for_provider, Credential};
 use crate::store::{data_dir, now_secs, read_json, write_json};
-use crate::types::ModelInfo;
+use crate::types::{ModelInfo, ModelRelayRetest};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const MAX_REPORT_ENTRIES: usize = 200;
 
@@ -37,6 +38,16 @@ pub struct ProviderRetestReport {
     pub duration_ms: u64,
     /// Config model entries after this check.
     pub total: usize,
+    #[serde(default)]
+    pub tested: usize,
+    #[serde(default)]
+    pub usable: usize,
+    #[serde(default)]
+    pub unusable: usize,
+    #[serde(default)]
+    pub inconclusive: usize,
+    #[serde(default)]
+    pub free_models: Vec<String>,
     pub models_ok: bool,
     pub models_count: Option<usize>,
     pub models_error: Option<String>,
@@ -145,6 +156,74 @@ fn listed_in_upstream(
         }
     }
     candidates.iter().any(|candidate| ids.contains(candidate))
+}
+
+fn matching_info<'a>(
+    provider_id: &str,
+    listed: &'a [ModelInfo],
+    key: &str,
+    upstream: &str,
+) -> Option<&'a ModelInfo> {
+    let canonical_key = canonical_model_id(provider_id, key);
+    let canonical_upstream = canonical_model_id(provider_id, upstream);
+    listed.iter().find(|info| {
+        let trimmed = info.id.strip_prefix("models/").unwrap_or(&info.id);
+        if info.id == key || info.id == upstream || trimmed == key || trimmed == upstream {
+            return true;
+        }
+        let info_canonical = canonical_model_id(provider_id, &info.id);
+        info_canonical.is_some()
+            && (info_canonical == canonical_key || info_canonical == canonical_upstream)
+    })
+}
+
+async fn probe_real_use(
+    client: &reqwest::Client,
+    target: &CheckTarget,
+    upstream: &str,
+    origin: &str,
+) -> ModelRelayRetest {
+    let started = Instant::now();
+    let mut attempts = 0u32;
+    loop {
+        attempts += 1;
+        let attempt = probe_model_use_once(
+            client,
+            &target.base,
+            &target.auth_style,
+            target.api_key.as_deref(),
+            upstream,
+        )
+        .await;
+        let http_status = attempt.http_status;
+        let mut detail = attempt.detail;
+        let outcome = match attempt.outcome {
+            UseOutcome::Usable => Some(("usable", detail)),
+            UseOutcome::Unusable => Some(("unusable", detail)),
+            UseOutcome::Inconclusive => Some(("inconclusive", detail)),
+            UseOutcome::Retryable => {
+                if attempts >= 3 {
+                    let base = detail.take().unwrap_or_else(|| "临时错误".to_string());
+                    Some(("inconclusive", Some(format!("{attempts} 次尝试均未确认：{base}"))))
+                } else {
+                    tokio::time::sleep(Duration::from_millis(if attempts == 1 { 2000 } else { 5000 })).await;
+                    None
+                }
+            }
+        };
+        if let Some((status, detail)) = outcome {
+            return ModelRelayRetest {
+                status: status.to_string(),
+                http_status,
+                latency_ms: started.elapsed().as_millis() as u64,
+                attempts,
+                detail,
+                listed: Some(true),
+                origin: origin.to_string(),
+                checked_at: now_secs(),
+            };
+        }
+    }
 }
 
 fn emit_error(
@@ -261,6 +340,11 @@ pub async fn run_provider_retest(
         checked_at: now_secs(),
         duration_ms: started.elapsed().as_millis() as u64,
         total: target.config_models.len(),
+        tested: 0,
+        usable: 0,
+        unusable: 0,
+        inconclusive: 0,
+        free_models: Vec::new(),
         models_ok,
         models_count: models_ok.then_some(fetched_models.len()),
         models_error,
@@ -278,6 +362,92 @@ pub async fn run_provider_retest(
         let upstream_ids = collect_ids(provider_id, &fetched_models);
         let delisted_before = delisted_model_keys(config_path, provider_id).unwrap_or_default();
         let after = config_models_with_state(config_path, provider_id).unwrap_or_default();
+
+        // 共享收费判定函数：/models 明确零价格即免费，统一写回配置。
+        let mut free_keys: Vec<String> = Vec::new();
+        for (key, upstream, _disabled) in &after {
+            if !listed_in_upstream(provider_id, key, upstream, &upstream_ids) {
+                continue;
+            }
+            if let Some(info) = matching_info(provider_id, &fetched_models, key, upstream) {
+                if classify_model_billing(info) == ModelBilling::Free {
+                    free_keys.push(key.clone());
+                }
+            }
+        }
+        if !free_keys.is_empty() {
+            if let Err(err) = mark_verified_free(config_path, provider_id, &free_keys) {
+                if report.sync_error.is_none() {
+                    report.sync_error = Some(format!("标注免费模型失败：{err}"));
+                }
+            }
+            report.free_models = free_keys;
+        }
+
+        // 真实连通性/可用性：已启用模型、本次新增模型与候选模型逐个请求。
+        let candidate_keys: HashSet<String> = crate::catalog::load_catalog()
+            .models
+            .into_iter()
+            .filter(|model| model.lifecycle == "candidate")
+            .map(|model| model.key)
+            .collect();
+        let test_targets: Vec<(String, String, String)> = after
+            .iter()
+            .filter_map(|(key, upstream, disabled)| {
+                let present = listed_in_upstream(provider_id, key, upstream, &upstream_ids);
+                if !present {
+                    return None;
+                }
+                let is_new = new_model_keys.contains(key);
+                let candidate = candidate_keys.contains(&format!("{provider_id}/{key}"));
+                if !*disabled {
+                    Some((key.clone(), upstream.clone(), "enabled".to_string()))
+                } else if is_new || candidate {
+                    Some((key.clone(), upstream.clone(), "new".to_string()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let mut retest_by_key: std::collections::HashMap<String, ModelRelayRetest> =
+            std::collections::HashMap::new();
+        if !test_targets.is_empty() {
+            match reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(60))
+                .user_agent(concat!("relay/", env!("CARGO_PKG_VERSION")))
+                .build()
+            {
+                Ok(client) => {
+                    for (index, (key, upstream, origin)) in test_targets.iter().enumerate() {
+                        emit("probing", index, test_targets.len(), false, None);
+                        let check = probe_real_use(&client, &target, upstream, origin).await;
+                        match check.status.as_str() {
+                            "usable" => report.usable += 1,
+                            "unusable" => report.unusable += 1,
+                            _ => report.inconclusive += 1,
+                        }
+                        // 进入真实调用时再次调用同一收费判定函数并补标免费。
+                        if let Some(info) = matching_info(provider_id, &fetched_models, key, upstream) {
+                            if classify_model_billing(info) == ModelBilling::Free
+                                && !report.free_models.contains(key)
+                            {
+                                let _ = mark_verified_free(config_path, provider_id, std::slice::from_ref(key));
+                                report.free_models.push(key.clone());
+                            }
+                        }
+                        retest_by_key.insert(key.clone(), check);
+                    }
+                    report.tested = test_targets.len();
+                }
+                Err(err) => {
+                    if report.sync_error.is_none() {
+                        report.sync_error = Some(format!("创建 HTTP 客户端失败：{err}"));
+                    }
+                }
+            }
+        }
+
         let mut updates: Vec<ModelRelayUpdate> = Vec::new();
         for (key, upstream, _disabled) in &after {
             let present = listed_in_upstream(provider_id, key, upstream, &upstream_ids);
@@ -299,7 +469,7 @@ pub async fn run_provider_retest(
                 delisted: Some(!present),
                 auto_imported: None,
                 new_model: Some(is_new),
-                retest: None,
+                retest: retest_by_key.get(key).cloned(),
             });
         }
         report.total = after.len();

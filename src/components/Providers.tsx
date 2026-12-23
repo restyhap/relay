@@ -9,8 +9,8 @@ import {
 } from "@hello-pangea/dnd";
 import {
   clearProbeCache,
-  confirmAction,
   deleteProviderSecret,
+  disableModel,
   exportSecretToFile,
   hideUnselectedModels,
   probeProvider,
@@ -22,12 +22,10 @@ import {
   saveModelSelection,
   saveProviderSecret,
   startProviderRetest,
-  startFreeCheck,
   syncProviderCatalog,
 } from "../api";
 import type {
   ConfigSummary,
-  FreeCheckEvent,
   ProbeResult,
   ProviderRetestEvent,
   ProviderRetestReport,
@@ -118,54 +116,9 @@ export function Providers({
   const [optimisticOrder, setOptimisticOrder] = useState<
     Record<string, string[]>
   >({});
-  // Background free-model jobs: keyed by `configPath|providerId`. Jobs keep
-  // running while the user navigates away and apply their result silently.
-  const [freeJobs, setFreeJobs] = useState<
-    Record<string, { jobId: string; done: number; total: number; finished: boolean }>
-  >({});
-  const pushToast = useToast();
-
-  function showFreeToast(tone: "ok" | "danger", text: string) {
-    pushToast(tone, text);
-  }
 
   /** Probe every enabled model once; permanently broken models (401/403/404/
    * 410, disabled upstream) are disabled in the config with a snapshot. */
-  /** Launch the silent background verification for one provider. The job keeps
-   * running after navigation and applies verified results itself. */
-  async function startProviderFreeCheck(
-    configPath: string,
-    providerId: string,
-    total: number,
-  ) {
-    const jobKey = `${configPath}|${providerId}`;
-    const existing = freeJobs[jobKey];
-    if (existing && !existing.finished) {
-      showFreeToast("ok", t("free.alreadyRunning"));
-      return;
-    }
-    if (total > 40) {
-      const proceed = await confirmAction(
-        t("free.confirmLarge").replace("{n}", String(total)),
-      );
-      if (!proceed) return;
-    }
-    void (async () => {
-      try {
-        const jobId = await startFreeCheck(configPath, providerId);
-        setFreeJobs((current) => ({
-          ...current,
-          [jobKey]: { jobId, done: 0, total, finished: false },
-        }));
-      } catch (err) {
-        showFreeToast(
-          "danger",
-          `${t("free.failed")} · ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    })();
-  }
-
   // Model tables are nested inside the provider draggables; they register their
   // own drop handlers here so the single DragDropContext can route results.
   const modelHandlers = useRef(new Map<string, DragHandler>());
@@ -251,76 +204,6 @@ export function Providers({
   function toggle(key: string) {
     setExpanded((prev) => ({ ...prev, [key]: !prev[key] }));
   }
-
-  // Listen for background free-check progress/results. One listener for the
-  // whole page; jobs continue even when the user navigates away.
-  useEffect(() => {
-    if (!isTauri()) return;
-    let unlisten: (() => void) | null = null;
-    let disposed = false;
-    void import("@tauri-apps/api/event").then(({ listen }) =>
-      listen<FreeCheckEvent>("free-check-event", (event) => {
-        const payload = event.payload;
-        const jobKey = `${payload.configPath}|${payload.providerId}`;
-        setFreeJobs((current) => {
-          const existing = current[jobKey];
-          if (!existing) return current;
-          return {
-            ...current,
-            [jobKey]: {
-              ...existing,
-              done: payload.done,
-              total: payload.total,
-              finished: payload.finished,
-            },
-          };
-        });
-        if (!payload.finished) return;
-        if (payload.cancelled) {
-          showFreeToast("ok", t("free.cancelled"));
-          return;
-        }
-        if (payload.error) {
-          showFreeToast("danger", `${t("free.failed")} · ${payload.error}`);
-          return;
-        }
-        const report = payload.report;
-        if (report) {
-          const summary = t("free.toastSummary")
-            .replace("{free}", String(report.free.length))
-            .replace("{billed}", String(report.billed.length))
-            .replace("{dead}", String(report.dead.length))
-            .replace("{unknown}", String(report.unknown.length))
-            .replace("{error}", String(report.errors.length));
-          const skippedNote = (report.skipped ?? 0) > 0
-            ? ` · ${t("free.skipped").replace("{n}", String(report.skipped ?? 0))}`
-            : "";
-          showFreeToast(
-            report.billed.length + report.dead.length > 0 ? "danger" : "ok",
-            `${summary}${skippedNote}`,
-          );
-        }
-        onApplied();
-        // Clean up the finished job entry after a delay.
-        window.setTimeout(() => {
-          setFreeJobs((current) => {
-            if (current[jobKey]?.finished !== true) return current;
-            const next = { ...current };
-            delete next[jobKey];
-            return next;
-          });
-        }, 6000);
-      }),
-    ).then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
-    });
-    return () => {
-      disposed = true;
-      unlisten?.();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onApplied, t]);
 
   // Drop optimistic overrides once the real config order (written as `NN |`
   // prefixes) matches them, so later scans aren't fought by stale state.
@@ -552,14 +435,6 @@ export function Providers({
                           pinned={isPinned}
                           draggable={draggableProvided}
                           snapshot={snapshot}
-                          freeJob={freeJobs[`${config.file.path}|${provider.id}`]}
-                          onRunFreeCheck={() =>
-                            startProviderFreeCheck(
-                              config.file.path,
-                              provider.id,
-                              provider.enabledModelCount,
-                            )
-                          }
                         />
                       )}
                     </Draggable>
@@ -592,8 +467,6 @@ function ProviderCard({
   pinned,
   draggable,
   snapshot,
-  freeJob,
-  onRunFreeCheck,
 }: {
   provider: ProviderSummary;
   models: ProviderSummary["models"];
@@ -609,14 +482,12 @@ function ProviderCard({
   pinned: boolean;
   draggable: DraggableProvided;
   snapshot: DraggableStateSnapshot;
-  freeJob?: { jobId: string; done: number; total: number; finished: boolean };
-  onRunFreeCheck: () => void;
 }) {
   const [probing, setProbing] = useState(false);
   const [retestReport, setRetestReport] = useState<ProviderRetestReport | null>(null);
   const [retestError, setRetestError] = useState<string | null>(null);
+  const [disablingModel, setDisablingModel] = useState<string | null>(null);
   const [removingModel, setRemovingModel] = useState<string | null>(null);
-  const pushToast = useToast();
   const onAppliedRef = useRef(onApplied);
   onAppliedRef.current = onApplied;
   const tRef = useRef(t);
@@ -629,6 +500,7 @@ function ProviderCard({
   const [keyPhase, setKeyPhase] = useState<"saving" | "testing" | null>(null);
   const setKeyError = useToastMessage("danger");
   const setActionError = useToastMessage("danger");
+  const pushToast = useToast();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   /** The enabled set as persisted in the config; used to disable "保存选择"
    * until the user actually changes something. */
@@ -839,6 +711,31 @@ function ProviderCard({
     return probing ? t("retest.running") : t("probe.retest");
   }
 
+  async function disableUnusableModel(modelId: string) {
+    if (disablingModel) return;
+    setDisablingModel(modelId);
+    setActionError(null);
+    try {
+      await disableModel(configPath, provider.id, modelId);
+      setSelected((current) => {
+        const next = new Set(current);
+        next.delete(modelId);
+        return next;
+      });
+      setSavedSelection((current) => {
+        const next = new Set(current);
+        next.delete(modelId);
+        return next;
+      });
+      showToast("ok", t("retest.disabledToast").replace("{model}", modelId));
+      onApplied();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDisablingModel(null);
+    }
+  }
+
   async function removeUnlistedModel(modelId: string) {
     if (removingModel) return;
     setRemovingModel(modelId);
@@ -1045,17 +942,6 @@ function ProviderCard({
             >
               {retestButtonLabel()}
             </button>
-            <button
-              type="button"
-              className="btn small"
-              onClick={onRunFreeCheck}
-              disabled={probing || Boolean(freeJob && !freeJob.finished)}
-              title={t("free.buttonHint")}
-            >
-              {freeJob && !freeJob.finished
-                ? t("free.background")
-                : t("free.checkButton")}
-            </button>
             {provider.authOk !== false &&
             (provider.auth === "vault" ||
               (provider.auth === "file-ref" &&
@@ -1178,6 +1064,8 @@ function ProviderCard({
               selectable
               selected={selected}
               onToggle={toggleSelected}
+              disablingModelId={disablingModel}
+              onDisableModel={(modelId) => void disableUnusableModel(modelId)}
               removingModelId={removingModel}
               onRemoveModel={(modelId) => void removeUnlistedModel(modelId)}
               droppableId={`model|${configPath}|${provider.id}`}
@@ -1319,6 +1207,16 @@ function RetestReportPanel({
         </Badge>
       </div>
       <p className="hint retest-meta-line">{coverage}</p>
+      {report.tested > 0 ? (
+        <p className="hint retest-meta-line">
+          {t("retest.testCoverage")
+            .replace("{tested}", String(report.tested))
+            .replace("{usable}", String(report.usable))
+            .replace("{unusable}", String(report.unusable))
+            .replace("{inconclusive}", String(report.inconclusive))
+            .replace("{free}", String(report.freeModels.length))}
+        </p>
+      ) : null}
       <p className="hint retest-meta-line">
         {report.modelsOk
           ? t("retest.modelsOk").replace("{n}", String(report.modelsCount ?? 0))

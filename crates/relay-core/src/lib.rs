@@ -23,7 +23,6 @@ pub mod eval;
 pub mod eval_assets;
 pub mod exports;
 pub mod free_ai;
-pub mod free_check;
 pub mod gateway;
 pub mod lifecycle;
 pub mod measured;
@@ -70,7 +69,6 @@ pub use environment::{
 };
 pub use exports::{export_litellm, export_policy_json, litellm_yaml, policy_json, ExportResult};
 pub use free_ai::{ai_classify_free, AiFreeReport};
-pub use free_check::{run_free_check, FreeCheckEvent, ProgressSink};
 pub use gateway::{start_gateway, GatewayHandle, GatewayStats, GatewayStatus};
 pub use measured::{
     generate_bank_questions, run_anchor_check, run_measured_question, MeasuredOutcome,
@@ -85,7 +83,8 @@ pub use presets::{
 };
 pub use probe::{
     default_key_path, fetch_model_ids, normalize_base_url, probe_draft, probe_provider,
-    provider_endpoint, verify_free_models, FreeModelCheck, FreeModelReport, ProbeResult,
+    classify_model_billing, provider_endpoint, verify_free_models, FreeModelCheck,
+    FreeModelReport, ModelBilling, ProbeResult,
 };
 pub use candidates::{
     import_candidates, review_candidate, CandidateImportOutcome, CandidateTarget,

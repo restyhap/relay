@@ -22,7 +22,7 @@ async fn model_check_syncs_models_and_reports_new_old_and_downlisted() {
     let tmp = tempfile::tempdir().unwrap();
     std::env::set_var("RELAY_DATA_DIR", tmp.path().join("data"));
     let models = Arc::new(Mutex::new(vec![
-        json!({"id":"good","name":"Good"}),
+        json!({"id":"good","name":"Good","pricing":{"prompt":0,"completion":0}}),
         json!({"id":"legacy","name":"Legacy"}),
         json!({"id":"off","name":"Off"}),
         json!({"id":"new-model","name":"New Model"}),
@@ -77,6 +77,8 @@ async fn model_check_syncs_models_and_reports_new_old_and_downlisted() {
     assert!(report.models_synced);
     assert_eq!(report.added_models, 1);
     assert_eq!(report.total, 5);
+    assert_eq!(report.tested, 3, "已启用与新增模型应发起真实连通性测试");
+    assert_eq!(report.free_models, vec!["good".to_string()]);
 
     let scanned = relay_core::scan(&relay_core::discover_in(Some(&home), Some(&project), None)[0]);
     let provider = scanned
@@ -86,6 +88,11 @@ async fn model_check_syncs_models_and_reports_new_old_and_downlisted() {
         .unwrap();
     let by_id = |id: &str| provider.models.iter().find(|model| model.id == id).unwrap();
     assert!(by_id("new-model").disabled, "新模型默认禁用");
+    assert_eq!(
+        by_id("good").cost_input,
+        Some(0.0),
+        "共享收费判定函数应把免费模型写回配置"
+    );
     assert!(by_id("new-model").relay.as_ref().unwrap().new_model);
     assert!(by_id("ghost").relay.as_ref().unwrap().delisted);
     assert!(!by_id("good").relay.as_ref().is_some_and(|relay| relay.delisted));
@@ -93,7 +100,7 @@ async fn model_check_syncs_models_and_reports_new_old_and_downlisted() {
 
     // 第二次：ghost 恢复；legacy 下架；new-model 成为已有模型。
     *models.lock().unwrap() = vec![
-        json!({"id":"good","name":"Good"}),
+        json!({"id":"good","name":"Good","pricing":{"prompt":0,"completion":0}}),
         json!({"id":"ghost","name":"Ghost"}),
         json!({"id":"off","name":"Off"}),
         json!({"id":"new-model","name":"New Model"}),

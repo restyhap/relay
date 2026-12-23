@@ -33,10 +33,22 @@ export interface Warning {
   subject: string | null;
 }
 
+export interface ModelRelayRetest {
+  status: "usable" | "unusable" | "inconclusive";
+  httpStatus: number | null;
+  latencyMs: number;
+  attempts: number;
+  detail: string | null;
+  listed: boolean | null;
+  origin: "enabled" | "new";
+  checkedAt: number;
+}
+
 export interface ModelRelayMeta {
   delisted?: boolean;
   autoImported?: boolean;
   newModel?: boolean;
+  retest?: ModelRelayRetest | null;
 }
 
 export interface ModelSummary {
@@ -157,6 +169,11 @@ export interface ProviderRetestReport {
   checkedAt: number;
   durationMs: number;
   total: number;
+  tested: number;
+  usable: number;
+  unusable: number;
+  inconclusive: number;
+  freeModels: string[];
   modelsOk: boolean;
   modelsCount: number | null;
   modelsError: string | null;
