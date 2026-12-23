@@ -92,15 +92,16 @@ pub use candidates::{
 };
 pub use probe_cache::CachedProbe;
 pub use retest::{
-    load_provider_retest, run_provider_retest, ModelRetestCheck, ProviderRetestEvent,
-    ProviderRetestReport, RetestSink,
+    load_provider_retest, run_provider_retest, ProviderRetestEvent, ProviderRetestReport,
+    RetestSink,
 };
 pub use provider::{
     add_disabled_models, add_disabled_stubs, add_provider, apply_models, canonical_model_id,
     canonical_model_name, canonicalize_model_infos, disable_model, disable_models,
-    mark_verified_free, model_ids, provider_ids, prune_models, remove_model, remove_models,
-    remove_provider, reorder_models, reorder_providers, set_model_selection, update_provider,
-    AddProviderResult, ProviderDraft, RemoveProviderResult,
+    auto_imported_model_keys, delisted_model_keys, mark_verified_free, model_ids, provider_ids, prune_models,
+    remove_model, remove_models, remove_provider, reorder_models, reorder_providers,
+    set_model_selection, update_model_relay_meta, update_provider, AddProviderResult,
+    ModelRelayUpdate, ProviderDraft, RemoveProviderResult,
 };
 pub use request_diag::{DiagEvent, DiagModelRow, DiagSnapshot, DiagSummary, DiagTotals};
 pub use scan::{scan, scan_text};

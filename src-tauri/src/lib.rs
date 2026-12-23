@@ -890,8 +890,6 @@ struct RetestProgress {
     phase: String,
     done: usize,
     total: usize,
-    last_model: Option<String>,
-    last_status: Option<String>,
 }
 
 #[derive(Default)]
@@ -931,8 +929,6 @@ async fn start_provider_retest(
                     phase: "starting".into(),
                     done: 0,
                     total: 0,
-                    last_model: None,
-                    last_status: None,
                 },
             },
         );
@@ -956,8 +952,6 @@ async fn start_provider_retest(
                                 phase: event.phase.clone(),
                                 done: event.done,
                                 total: event.total,
-                                last_model: event.last_model.clone(),
-                                last_status: event.last_status.clone(),
                             };
                         }
                     }
@@ -1204,8 +1198,8 @@ async fn import_candidates(
 }
 
 #[tauri::command]
-fn review_candidate(key: String) -> Result<bool, String> {
-    relay_core::review_candidate(&key)
+fn review_candidate(config_path: String, key: String) -> Result<bool, String> {
+    relay_core::review_candidate(Path::new(&config_path), &key)
 }
 
 /// 启用一个已存在的模型条目（候选池「启用」按钮，只把该条目的 disabled 置回 false）。

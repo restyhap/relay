@@ -157,6 +157,34 @@ pub struct Stats {
     pub disabled_model_count: usize,
 }
 
+/// Persisted under each config model's `__relay` object (ignored by OpenCode).
+/// Config file is the single source of truth for model state displayed by Relay.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ModelRelayMeta {
+    /// `/models` no longer lists this model (kept in config until manual delete).
+    pub delisted: bool,
+    /// Batch-introduced free flagship candidate awaiting a View acknowledgement.
+    pub auto_imported: bool,
+    /// Newly discovered model in the latest `/models` check.
+    pub new_model: bool,
+    /// Latest real-use verification result for this model.
+    pub retest: Option<ModelRelayRetest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelRelayRetest {
+    pub status: String,
+    pub http_status: Option<u16>,
+    pub latency_ms: u64,
+    pub attempts: u32,
+    pub detail: Option<String>,
+    pub listed: Option<bool>,
+    pub origin: String,
+    pub checked_at: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelSummary {
@@ -175,6 +203,8 @@ pub struct ModelSummary {
     pub cost_output: Option<f64>,
     pub cost_cache_read: Option<f64>,
     pub disabled: bool,
+    #[serde(default)]
+    pub relay: Option<ModelRelayMeta>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

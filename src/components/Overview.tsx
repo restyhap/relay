@@ -180,7 +180,34 @@ export function Overview({
     ? availability.checkedAt * 1000
     : null;
   const chainIssues = availability?.chainIssues ?? [];
-  const candidates = availability?.candidates ?? [];
+  const candidateConfigState = new Map<
+    string,
+    { disabled: boolean; autoImported: boolean }
+  >();
+  for (const config of configs) {
+    for (const provider of config.providers) {
+      for (const model of provider.models) {
+        const key = `${provider.id}/${model.id}`;
+        const previous = candidateConfigState.get(key);
+        candidateConfigState.set(key, {
+          disabled: previous ? previous.disabled && model.disabled : model.disabled,
+          autoImported: Boolean(previous?.autoImported || model.relay?.autoImported),
+        });
+      }
+    }
+  }
+  // 新增候选以配置文件为准：配置里已不存在的不展示，启用与待查看状态也读配置。
+  const candidates = (availability?.candidates ?? []).flatMap((candidate) => {
+    const state = candidateConfigState.get(candidate.key);
+    if (!state) return [];
+    return [
+      {
+        ...candidate,
+        enabled: !state.disabled,
+        autoImported: state.autoImported,
+      },
+    ];
+  });
   const autoDisabled = availability?.autoDisabled ?? [];
 
   function candidateConfigPath(candidate: NewCandidate): string | null {
@@ -351,10 +378,15 @@ export function Overview({
 
   async function reviewAutoCandidate(candidate: NewCandidate) {
     if (!availability || reviewingCandidate) return;
+    const configPath = candidateConfigPath(candidate);
+    if (!configPath) {
+      setAvailabilityError(t("avail.candidate.missingInConfig"));
+      return;
+    }
     setReviewingCandidate(candidate.key);
     setAvailabilityError(null);
     try {
-      await reviewCandidate(candidate.key);
+      await reviewCandidate(configPath, candidate.key);
       onAvailabilityChange({
         ...availability,
         candidates: (availability.candidates ?? []).map((item) =>
@@ -363,6 +395,7 @@ export function Overview({
             : item,
         ),
       });
+      onApplied();
     } catch (err) {
       setAvailabilityError(err instanceof Error ? err.message : String(err));
     } finally {

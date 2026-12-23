@@ -92,15 +92,20 @@ fn batch_import_auto_activates_free_flagship_and_review_clears_highlight() {
         .find(|model| model.key == "acme/flagship-free")
         .unwrap();
     assert_eq!(free.lifecycle, "candidate");
-    assert!(free.auto_imported);
     assert!(!free.disabled);
+    let root_after: Value =
+        jsonc_parser::parse_to_serde_value(&std::fs::read_to_string(&config_path).unwrap(), &Default::default())
+            .unwrap();
+    assert_eq!(
+        root_after.pointer("/providers/acme/models/flagship-free/__relay/autoImported"),
+        Some(&Value::Bool(true))
+    );
     let paid = catalog
         .models
         .iter()
         .find(|model| model.key == "acme/flagship-paid")
         .unwrap();
     assert_eq!(paid.lifecycle, "available");
-    assert!(!paid.auto_imported);
 
     let report: Value = serde_json::from_str(
         &std::fs::read_to_string(tmp.path().join("model-availability.json")).unwrap(),
@@ -112,8 +117,8 @@ fn batch_import_auto_activates_free_flagship_and_review_clears_highlight() {
     assert_eq!(rows[0]["enabled"], true);
     assert_eq!(rows[0]["autoImported"], true);
 
-    assert!(relay_core::review_candidate("acme/flagship-free").unwrap());
-    assert!(!relay_core::review_candidate("acme/flagship-free").unwrap());
+    assert!(relay_core::review_candidate(&config_path, "acme/flagship-free").unwrap());
+    assert!(!relay_core::review_candidate(&config_path, "acme/flagship-free").unwrap());
     let catalog: Catalog =
         serde_json::from_str(&std::fs::read_to_string(tmp.path().join("catalog.json")).unwrap())
             .unwrap();
@@ -122,8 +127,16 @@ fn batch_import_auto_activates_free_flagship_and_review_clears_highlight() {
         .iter()
         .find(|model| model.key == "acme/flagship-free")
         .unwrap();
-    assert!(!reviewed.auto_imported, "点击查看后应与普通已启用一致");
     assert_eq!(reviewed.lifecycle, "candidate");
+    let root_reviewed: Value =
+        jsonc_parser::parse_to_serde_value(&std::fs::read_to_string(&config_path).unwrap(), &Default::default())
+            .unwrap();
+    assert!(
+        root_reviewed
+            .pointer("/providers/acme/models/flagship-free/__relay/autoImported")
+            .is_none(),
+        "点击查看后应与普通已启用一致"
+    );
     let report: Value = serde_json::from_str(
         &std::fs::read_to_string(tmp.path().join("model-availability.json")).unwrap(),
     )

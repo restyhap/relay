@@ -33,6 +33,12 @@ export interface Warning {
   subject: string | null;
 }
 
+export interface ModelRelayMeta {
+  delisted?: boolean;
+  autoImported?: boolean;
+  newModel?: boolean;
+}
+
 export interface ModelSummary {
   id: string;
   modelId: string | null;
@@ -47,6 +53,7 @@ export interface ModelSummary {
   costOutput: number | null;
   costCacheRead: number | null;
   disabled: boolean;
+  relay?: ModelRelayMeta | null;
 }
 
 export interface ProviderSummary {
@@ -125,6 +132,7 @@ export interface FreeModelReport {
   unknown: FreeModelCheck[];
   errors: FreeModelCheck[];
   verifiedFree: string[];
+  skipped?: number;
   durationMs: number;
 }
 
@@ -141,20 +149,6 @@ export interface FreeCheckEvent {
   report: FreeModelReport | null;
 }
 
-export type RetestStatus = "usable" | "unusable" | "inconclusive";
-
-export interface ModelRetestCheck {
-  model: string;
-  upstream: string;
-  status: RetestStatus;
-  httpStatus: number | null;
-  latencyMs: number;
-  attempts: number;
-  detail: string | null;
-  listed: boolean | null;
-  origin: "enabled" | "new";
-}
-
 export interface ProviderRetestReport {
   configPath: string;
   providerId: string;
@@ -163,26 +157,17 @@ export interface ProviderRetestReport {
   checkedAt: number;
   durationMs: number;
   total: number;
-  usable: number;
-  unusable: number;
-  inconclusive: number;
-  skippedDisabled: number;
   modelsOk: boolean;
   modelsCount: number | null;
   modelsError: string | null;
-  models: ModelRetestCheck[];
+  newModels: string[];
+  keptModels: number;
+  delistedModels: string[];
+  recoveredModels: string[];
   modelsSynced: boolean;
   addedModels: number;
   syncError: string | null;
   waitedForGuard: boolean;
-}
-
-export interface RetestProgress {
-  phase: string;
-  done: number;
-  total: number;
-  lastModel: string | null;
-  lastStatus: string | null;
 }
 
 export interface ProviderRetestEvent {
@@ -191,9 +176,6 @@ export interface ProviderRetestEvent {
   phase: string;
   done: number;
   total: number;
-  lastModel: string | null;
-  lastStatus: string | null;
-  check: ModelRetestCheck | null;
   finished: boolean;
   error: string | null;
   report: ProviderRetestReport | null;
@@ -202,7 +184,7 @@ export interface ProviderRetestEvent {
 export interface ProviderRetestSnapshot {
   running: boolean;
   jobId: string | null;
-  progress: RetestProgress | null;
+  progress: { phase: string; done: number; total: number } | null;
   report: ProviderRetestReport | null;
 }
 

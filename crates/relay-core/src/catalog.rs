@@ -46,9 +46,6 @@ pub struct CatalogModel {
     pub first_seen: Option<u64>,
     /// flagship | standard | small（仅新发现候选有值）。
     pub tier: Option<String>,
-    /// 批量引入时自动激活且尚未点击「查看」的候选。
-    #[serde(default)]
-    pub auto_imported: bool,
 }
 
 impl Default for CatalogModel {
@@ -79,7 +76,6 @@ impl Default for CatalogModel {
             replacement: None,
             first_seen: None,
             tier: None,
-            auto_imported: false,
         }
     }
 }
@@ -174,7 +170,6 @@ pub fn rebuild_from_configs(previous: Catalog, configs: &[ConfigSummary]) -> Cat
                         replacement: old.and_then(|entry| entry.replacement.clone()),
                         first_seen: old.and_then(|entry| entry.first_seen),
                         tier: old.and_then(|entry| entry.tier.clone()),
-                        auto_imported: old.map(|entry| entry.auto_imported).unwrap_or(false),
                     },
                 );
             }

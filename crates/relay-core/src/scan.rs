@@ -298,6 +298,9 @@ fn parse_model(id: &str, value: &Value) -> ModelSummary {
         disabled: obj
             .and_then(|o| as_bool(o.get("disabled")))
             .unwrap_or(false),
+        relay: obj
+            .and_then(|o| o.get("__relay"))
+            .and_then(|value| serde_json::from_value(value.clone()).ok()),
     }
 }
 

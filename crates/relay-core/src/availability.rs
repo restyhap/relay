@@ -17,7 +17,7 @@ use crate::chains;
 use crate::lifecycle;
 use crate::modelsdev;
 use crate::probe::{fetch_models, provider_endpoint};
-use crate::provider::canonical_model_id;
+use crate::provider::{canonical_model_id, update_model_relay_meta, ModelRelayUpdate};
 use crate::scoring;
 use crate::secrets::resolve_for_provider;
 use crate::settings::load_settings;
@@ -384,6 +384,20 @@ async fn check_filtered(
         .iter()
         .filter_map(|config| config.default_model.clone())
         .collect();
+    let mut auto_imported_keys: HashSet<String> = HashSet::new();
+    for config in configs {
+        for provider in &config.providers {
+            for model in &provider.models {
+                if model
+                    .relay
+                    .as_ref()
+                    .is_some_and(|relay| relay.auto_imported)
+                {
+                    auto_imported_keys.insert(format!("{}/{}", provider.id, model.id));
+                }
+            }
+        }
+    }
 
     let jobs: Vec<Job> = jobs(configs, settings.lifecycle.auto_add)
         .into_iter()
@@ -409,6 +423,7 @@ async fn check_filtered(
     let mut providers: Vec<ProviderAvailability> = Vec::new();
     let mut auto_disabled: Vec<String> = Vec::new();
     let mut pending: Vec<PendingWrite> = Vec::new();
+    let mut relay_pending: BTreeMap<(PathBuf, String), Vec<ModelRelayUpdate>> = BTreeMap::new();
     let mut recovered: Vec<String> = Vec::new();
     let mut candidates: Vec<NewCandidate> = Vec::new();
     let mut states: BTreeMap<String, String> = BTreeMap::new();
@@ -469,7 +484,7 @@ async fn check_filtered(
                         if present {
                             // 批量引入自动激活的免费旗舰：保持待查看的突出状态，
                             // 直到用户点击「查看」才回到普通已启用/available。
-                            if model.auto_imported {
+                            if auto_imported_keys.contains(&model.key) {
                                 model.last_seen = Some(now);
                                 model.last_checked = Some(now);
                                 model.evidence = Some(source.into());
@@ -484,6 +499,16 @@ async fn check_filtered(
                             if was_problem {
                                 recovered.push(catalog_key);
                             }
+                            relay_pending
+                                .entry((job.config_path.clone(), job.provider.clone()))
+                                .or_default()
+                                .push(ModelRelayUpdate {
+                                    model_id: key.clone(),
+                                    delisted: Some(false),
+                                    auto_imported: None,
+                            new_model: None,
+                                    retest: None,
+                                });
                             continue;
                         }
                         let state = lifecycle::mark_missing(
@@ -494,6 +519,18 @@ async fn check_filtered(
                         );
                         if model.replacement.is_none() {
                             model.replacement = replacement;
+                        }
+                        if source == "endpoint" {
+                            relay_pending
+                                .entry((job.config_path.clone(), job.provider.clone()))
+                                .or_default()
+                                .push(ModelRelayUpdate {
+                                    model_id: key.clone(),
+                                    delisted: Some(true),
+                                    auto_imported: None,
+                            new_model: None,
+                                    retest: None,
+                                });
                         }
                         // 分级必须在自动禁用之前算：P0 模型被策略禁用后仍应提醒 P0。
                         let disabled_before = model.disabled;
@@ -697,7 +734,7 @@ async fn check_filtered(
                     tools: model.tools,
                     first_seen: model.first_seen,
                     enabled: !model.disabled,
-                    auto_imported: model.auto_imported,
+                    auto_imported: auto_imported_keys.contains(&model.key),
                 });
             }
         }
@@ -712,6 +749,17 @@ async fn check_filtered(
                 .then_with(|| b.first_seen.cmp(&a.first_seen))
                 .then_with(|| a.key.cmp(&b.key))
         });
+    }
+
+    // 下架状态同步到配置文件的 `__relay.delisted`（配置是显示唯一真源）。
+    for ((config_path, provider), updates) in relay_pending {
+        if let Err(err) = update_model_relay_meta(&config_path, &provider, &updates) {
+            eprintln!(
+                "relay: 同步模型下架标记失败（{} / {}）：{err}",
+                provider,
+                config_path.to_string_lossy()
+            );
+        }
     }
 
     // 写回配置（禁用/启用）在 catalog 锁之外执行，避免长时间持锁。

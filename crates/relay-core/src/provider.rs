@@ -1,5 +1,5 @@
 use crate::store::sha256_hex;
-use crate::types::ModelInfo;
+use crate::types::{ModelInfo, ModelRelayRetest};
 use crate::writeback::{create_snapshot, find_top_value_span, write_atomic_preserve};
 use jsonc_parser::ast::Value as AstValue;
 use jsonc_parser::parse_to_serde_value;
@@ -1203,23 +1203,17 @@ pub fn mark_verified_free(
         let Some(object) = value.as_object_mut() else {
             continue;
         };
-        let has_full_cost = object
-            .get("cost")
-            .and_then(Value::as_object)
-            .map(|cost| cost.contains_key("input") && cost.contains_key("output"))
-            .unwrap_or(false);
-        if has_full_cost {
-            continue;
-        }
         let cost = object
             .entry("cost".to_string())
             .or_insert_with(|| Value::Object(Map::new()));
         if let Some(cost) = cost.as_object_mut() {
-            cost.entry("input".to_string())
-                .or_insert_with(|| Value::from(0.0));
-            cost.entry("output".to_string())
-                .or_insert_with(|| Value::from(0.0));
-            changed += 1;
+            let already = cost.get("input").and_then(Value::as_f64) == Some(0.0)
+                && cost.get("output").and_then(Value::as_f64) == Some(0.0);
+            if !already {
+                cost.insert("input".to_string(), Value::from(0.0));
+                cost.insert("output".to_string(), Value::from(0.0));
+                changed += 1;
+            }
         }
     }
     if changed == 0 {
@@ -1273,6 +1267,166 @@ pub fn enable_model(config_path: &Path, provider_id: &str, model_id: &str) -> Re
     let _ = create_snapshot(config_path, "enable-model", None);
     write_atomic_preserve(config_path, updated.as_bytes())?;
     Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct ModelRelayUpdate {
+    /// Config `models` map key.
+    pub model_id: String,
+    pub delisted: Option<bool>,
+    pub auto_imported: Option<bool>,
+    pub new_model: Option<bool>,
+    pub retest: Option<ModelRelayRetest>,
+}
+
+/// Persist Relay model metadata under `models[key].__relay` in the config file.
+/// This is the single source for downlisted/test/auto-imported UI state.
+pub fn update_model_relay_meta(
+    config_path: &Path,
+    provider_id: &str,
+    updates: &[ModelRelayUpdate],
+) -> Result<usize, String> {
+    if updates.is_empty() {
+        return Ok(0);
+    }
+    let text =
+        std::fs::read_to_string(config_path).map_err(|err| format!("读取配置失败：{err}"))?;
+    let root_value: Value = parse_to_serde_value(&text, &Default::default())
+        .map_err(|err| format!("JSONC 解析失败：{err}"))?;
+    let mut models = root_value
+        .get("providers")
+        .or_else(|| root_value.get("provider"))
+        .and_then(Value::as_object)
+        .and_then(|providers| providers.get(provider_id))
+        .and_then(|provider| provider.get("models"))
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or_else(|| format!("厂商 `{provider_id}` 没有 models 块"))?;
+    let mut updated_count = 0usize;
+    for update in updates {
+        let Some(value) = models.get_mut(&update.model_id) else {
+            continue;
+        };
+        let before = value.clone();
+        let Some(object) = value.as_object_mut() else {
+            continue;
+        };
+        let relay_value = object
+            .entry("__relay".to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if !relay_value.is_object() {
+            *relay_value = Value::Object(Map::new());
+        }
+        if let Some(relay) = relay_value.as_object_mut() {
+            if let Some(delisted) = update.delisted {
+                if delisted {
+                    relay.insert("delisted".into(), Value::Bool(true));
+                } else {
+                    relay.remove("delisted");
+                }
+            }
+            if let Some(auto_imported) = update.auto_imported {
+                if auto_imported {
+                    relay.insert("autoImported".into(), Value::Bool(true));
+                } else {
+                    relay.remove("autoImported");
+                }
+            }
+            if let Some(new_model) = update.new_model {
+                if new_model {
+                    relay.insert("newModel".into(), Value::Bool(true));
+                } else {
+                    relay.remove("newModel");
+                }
+            }
+            if let Some(retest) = &update.retest {
+                let value = serde_json::to_value(retest)
+                    .map_err(|err| format!("序列化测试结果失败：{err}"))?;
+                relay.insert("retest".into(), value);
+            }
+        }
+        if object
+            .get("__relay")
+            .and_then(Value::as_object)
+            .is_some_and(Map::is_empty)
+        {
+            object.remove("__relay");
+        }
+        if *value != before {
+            updated_count += 1;
+        }
+    }
+    if updated_count == 0 {
+        return Ok(0);
+    }
+    let updated = replace_models_map(&text, provider_id, &models)?;
+    parse_to_serde_value::<Value>(&updated, &Default::default())
+        .map_err(|err| format!("写入后解析失败：{err}"))?;
+    let _ = create_snapshot(config_path, "model-relay-meta", None);
+    write_atomic_preserve(config_path, updated.as_bytes())?;
+    Ok(updated_count)
+}
+
+/// Config keys currently carrying the batch-import auto-activation marker.
+pub fn auto_imported_model_keys(
+    config_path: &Path,
+    provider_id: &str,
+) -> Result<std::collections::HashSet<String>, String> {
+    let text =
+        std::fs::read_to_string(config_path).map_err(|err| format!("读取配置失败：{err}"))?;
+    let root_value: Value = parse_to_serde_value(&text, &Default::default())
+        .map_err(|err| format!("JSONC 解析失败：{err}"))?;
+    let models = root_value
+        .get("providers")
+        .or_else(|| root_value.get("provider"))
+        .and_then(Value::as_object)
+        .and_then(|providers| providers.get(provider_id))
+        .and_then(|provider| provider.get("models"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    Ok(models
+        .into_iter()
+        .filter(|(_, value)| {
+            value
+                .get("__relay")
+                .and_then(|relay| relay.get("autoImported"))
+                .and_then(Value::as_bool)
+                == Some(true)
+        })
+        .map(|(key, _)| key)
+        .collect())
+}
+
+/// Config keys currently carrying the downlisted marker.
+pub fn delisted_model_keys(
+    config_path: &Path,
+    provider_id: &str,
+) -> Result<std::collections::HashSet<String>, String> {
+    let text =
+        std::fs::read_to_string(config_path).map_err(|err| format!("读取配置失败：{err}"))?;
+    let root_value: Value = parse_to_serde_value(&text, &Default::default())
+        .map_err(|err| format!("JSONC 解析失败：{err}"))?;
+    let models = root_value
+        .get("providers")
+        .or_else(|| root_value.get("provider"))
+        .and_then(Value::as_object)
+        .and_then(|providers| providers.get(provider_id))
+        .and_then(|provider| provider.get("models"))
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    Ok(models
+        .into_iter()
+        .filter(|(_, value)| {
+            value
+                .get("__relay")
+                .and_then(|relay| relay.get("delisted"))
+                .and_then(Value::as_bool)
+                == Some(true)
+        })
+        .map(|(key, _)| key)
+        .collect())
 }
 
 /// 从配置中批量彻底删除模型条目；返回实际删除的条目数。

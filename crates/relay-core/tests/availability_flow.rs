@@ -162,6 +162,18 @@ async fn lifecycle_scan_marks_missing_and_discovers_candidates() {
         models.contains(&("old".to_string(), false)),
         "auto_disable 关闭时不得改动配置：{models:?}"
     );
+    let old_cfg = after_second
+        .iter()
+        .flat_map(|config| config.providers.iter())
+        .filter(|provider| provider.id == "acme")
+        .flat_map(|provider| provider.models.iter())
+        .find(|model| model.id == "old")
+        .unwrap();
+    assert_eq!(
+        old_cfg.relay.as_ref().map(|relay| relay.delisted),
+        Some(true),
+        "端点缺失的下架标记应同步写入配置文件"
+    );
 
     // ---- 第 3 次立即重试：间隔不足 5h，不累计确认次数 ----
     let report = relay_core::availability::check(&after_second).await;

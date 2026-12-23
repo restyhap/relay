@@ -1171,9 +1171,12 @@ export async function importCandidates(
 }
 
 /** Clear the auto-activated pending highlight for one candidate after View. */
-export async function reviewCandidate(key: string): Promise<boolean> {
+export async function reviewCandidate(
+  configPath: string,
+  key: string,
+): Promise<boolean> {
   if (!isTauri()) return false;
-  return invoke<boolean>("review_candidate", { key });
+  return invoke<boolean>("review_candidate", { configPath, key });
 }
 
 export async function setModelSelection(

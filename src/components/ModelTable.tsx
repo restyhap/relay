@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import type { ModelRetestCheck, ModelSummary } from "../types";
+import type { ModelSummary } from "../types";
 import { compactNumber, price } from "../format";
 import { arrayMove } from "../reorder";
 import { useDragRegistry } from "../dragRegistry";
@@ -32,10 +32,6 @@ export function ModelTable({
   onReorder,
   droppableId,
   reorderable = false,
-  retestChecks,
-  probingModelId,
-  disablingModelId,
-  onDisableModel,
   removingModelId,
   onRemoveModel,
 }: {
@@ -51,11 +47,6 @@ export function ModelTable({
   droppableId: string;
   /** Whether dragging is allowed (e.g. off while a "free only" filter is on). */
   reorderable?: boolean;
-  /** Optional per-model real-use verification results, rendered inline in each row. */
-  retestChecks?: Map<string, ModelRetestCheck>;
-  probingModelId?: string | null;
-  disablingModelId?: string | null;
-  onDisableModel?: (modelId: string) => void;
   removingModelId?: string | null;
   onRemoveModel?: (modelId: string) => void;
 }) {
@@ -212,7 +203,6 @@ export function ModelTable({
     grow: 1.2,
     cellClassName: "model",
     render: (model) => {
-      const retest = retestChecks?.get(model.id);
       return (
         <div className="model-line">
           <span
@@ -225,7 +215,7 @@ export function ModelTable({
           >
             {model.id}
           </span>
-          {retest?.origin === "new" ? (
+          {model.relay?.newModel || model.relay?.autoImported ? (
             <Badge tone="accent">{t("retest.newModel")}</Badge>
           ) : null}
           {isFree(model) ? <Badge tone="ok">{t("table.free")}</Badge> : null}
@@ -233,89 +223,6 @@ export function ModelTable({
       );
     },
   });
-  if (retestChecks) {
-    columns.push({
-      key: "retest",
-      header: t("retest.column"),
-      min: 196,
-      grow: 1.2,
-      cellClassName: "retest-col",
-      render: (model) => {
-        if (probingModelId === model.id) {
-          return (
-            <div className="model-retest-cell">
-              <Badge tone="accent">{t("retest.testingModel")}</Badge>
-            </div>
-          );
-        }
-        const check = retestChecks.get(model.id);
-        if (!check) {
-          return (
-            <div className="model-retest-cell">
-              <span
-                className="muted retest-not-tested"
-                title={t("retest.notTestedHint")}
-              >
-                {t("retest.notTested")}
-              </span>
-            </div>
-          );
-        }
-        const tone =
-          check.status === "usable"
-            ? "ok"
-            : check.status === "unusable"
-              ? "danger"
-              : "warn";
-        return (
-          <div className="model-retest-cell">
-            <div className="model-retest-head">
-              <Badge tone={tone}>{t(`retest.status.${check.status}`)}</Badge>
-              {check.status === "unusable" &&
-              check.listed !== false &&
-              !model.disabled &&
-              onDisableModel ? (
-                <button
-                  type="button"
-                  className="link-btn retest-disable-btn"
-                  disabled={disablingModelId != null}
-                  title={t("retest.disableHint")}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onDisableModel(model.id);
-                  }}
-                >
-                  {disablingModelId === model.id
-                    ? t("retest.disabling")
-                    : t("retest.disableModel")}
-                </button>
-              ) : null}
-            </div>
-            <span className="retest-model-meta muted">
-              {check.httpStatus != null ? `HTTP ${check.httpStatus} · ` : ""}
-              {check.latencyMs} ms
-              {check.attempts > 1
-                ? ` · ${t("retest.retryCount").replace(
-                    "{n}",
-                    String(check.attempts - 1),
-                  )}`
-                : ""}
-            </span>
-            {check.listed === false ? (
-              <span className="retest-model-detail warn">
-                {t("retest.notListed")}
-              </span>
-            ) : null}
-            {check.detail ? (
-              <span className="retest-model-detail" title={check.detail}>
-                {check.detail}
-              </span>
-            ) : null}
-          </div>
-        );
-      },
-    });
-  }
   columns.push({
     key: "context",
     header: sortHeader("context", t("table.context")),
@@ -351,12 +258,11 @@ export function ModelTable({
   columns.push({
     key: "status",
     header: t("table.status"),
-    min: retestChecks ? 118 : 64,
+    min: 118,
     grow: 0.5,
     cellClassName: "status",
     render: (model) => {
-      const retest = retestChecks?.get(model.id);
-      if (retest?.listed === false) {
+      if (model.relay?.delisted) {
         return (
           <div className="model-status-cell">
             <Badge tone="warn">{t("retest.delisted")}</Badge>
@@ -402,13 +308,7 @@ export function ModelTable({
           : undefined
       }
       onRowClick={selectable && onToggle ? (model) => onToggle(model.id) : undefined}
-      rowClassName={(model) => {
-        const check = retestChecks?.get(model.id);
-        const classes: string[] = [];
-        if (model.disabled && check?.origin !== "new") classes.push("row-disabled");
-        if (check?.status === "unusable") classes.push("row-unusable");
-        return classes.join(" ");
-      }}
+      rowClassName={(model) => (model.disabled ? "row-disabled" : "")}
       footer={
         ordered.length > limit ? (
           <button
