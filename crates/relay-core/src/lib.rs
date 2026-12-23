@@ -11,6 +11,7 @@
 pub mod agent_http;
 pub mod audit;
 pub mod availability;
+pub mod candidates;
 pub mod catalog;
 pub mod chains;
 pub mod config_transfer;
@@ -32,8 +33,10 @@ pub mod pipeline;
 pub mod presets;
 pub mod probe;
 pub mod probe_cache;
+pub mod probe_guard;
 pub mod provider;
 pub mod request_diag;
+pub mod retest;
 pub mod scan;
 pub mod schema;
 pub mod scoring;
@@ -84,13 +87,20 @@ pub use probe::{
     default_key_path, fetch_model_ids, normalize_base_url, probe_draft, probe_provider,
     provider_endpoint, verify_free_models, FreeModelCheck, FreeModelReport, ProbeResult,
 };
+pub use candidates::{
+    import_candidates, review_candidate, CandidateImportOutcome, CandidateTarget,
+};
 pub use probe_cache::CachedProbe;
+pub use retest::{
+    load_provider_retest, run_provider_retest, ModelRetestCheck, ProviderRetestEvent,
+    ProviderRetestReport, RetestSink,
+};
 pub use provider::{
     add_disabled_models, add_disabled_stubs, add_provider, apply_models, canonical_model_id,
     canonical_model_name, canonicalize_model_infos, disable_model, disable_models,
-    mark_verified_free, model_ids, provider_ids, prune_models, remove_provider, reorder_models,
-    reorder_providers, set_model_selection, update_provider, AddProviderResult, ProviderDraft,
-    RemoveProviderResult,
+    mark_verified_free, model_ids, provider_ids, prune_models, remove_model, remove_models,
+    remove_provider, reorder_models, reorder_providers, set_model_selection, update_provider,
+    AddProviderResult, ProviderDraft, RemoveProviderResult,
 };
 pub use request_diag::{DiagEvent, DiagModelRow, DiagSnapshot, DiagSummary, DiagTotals};
 pub use scan::{scan, scan_text};

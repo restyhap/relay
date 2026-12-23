@@ -46,6 +46,9 @@ pub struct CatalogModel {
     pub first_seen: Option<u64>,
     /// flagship | standard | small（仅新发现候选有值）。
     pub tier: Option<String>,
+    /// 批量引入时自动激活且尚未点击「查看」的候选。
+    #[serde(default)]
+    pub auto_imported: bool,
 }
 
 impl Default for CatalogModel {
@@ -76,6 +79,7 @@ impl Default for CatalogModel {
             replacement: None,
             first_seen: None,
             tier: None,
+            auto_imported: false,
         }
     }
 }
@@ -170,6 +174,7 @@ pub fn rebuild_from_configs(previous: Catalog, configs: &[ConfigSummary]) -> Cat
                         replacement: old.and_then(|entry| entry.replacement.clone()),
                         first_seen: old.and_then(|entry| entry.first_seen),
                         tier: old.and_then(|entry| entry.tier.clone()),
+                        auto_imported: old.map(|entry| entry.auto_imported).unwrap_or(false),
                     },
                 );
             }
@@ -194,6 +199,15 @@ pub struct SyncOutcome {
 
 /// Fetch `/models` for one provider and merge the result into the catalog.
 pub async fn sync_provider(config_path: &Path, provider_id: &str) -> SyncOutcome {
+    let Some(_probe_permit) = crate::probe_guard::try_acquire(config_path, provider_id) else {
+        return SyncOutcome {
+            provider: provider_id.into(),
+            fetched: 0,
+            added: 0,
+            available: 0,
+            error: Some("该厂商正在进行真实可用性测试，请稍后同步模型列表".into()),
+        };
+    };
     let (base_url, auth_style) = match provider_endpoint(config_path, provider_id) {
         Ok(info) => info,
         Err(err) => {
@@ -221,6 +235,7 @@ pub async fn sync_provider(config_path: &Path, provider_id: &str) -> SyncOutcome
         }
     };
 
+    drop(_probe_permit);
     match merge_models(provider_id, &models) {
         Ok((added, available)) => SyncOutcome {
             provider: provider_id.into(),

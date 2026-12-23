@@ -59,6 +59,7 @@ pub async fn probe_provider(
     mode: &str,
     model: Option<&str>,
 ) -> ProbeResult {
+    let _guard = crate::probe_guard::acquire(config_path, provider_id).await;
     let detail = match provider_detail(config_path, provider_id) {
         Ok(detail) => detail,
         Err(err) => return ProbeResult::fail(mode, "", 0, err),
@@ -520,6 +521,7 @@ pub async fn verify_free_models(
     config_path: &Path,
     provider_id: &str,
 ) -> Result<FreeModelReport, String> {
+    let _guard = crate::probe_guard::acquire(config_path, provider_id).await;
     let target = free_probe_target(config_path, provider_id)?;
     let started = Instant::now();
     // Free models are slow (reasoning) and rate-limited per minute; use a
@@ -602,6 +604,42 @@ pub(crate) fn config_all_models(
                 .unwrap_or(id)
                 .to_string();
             (id.clone(), upstream)
+        })
+        .collect())
+}
+
+/// 每个模型的配置键、上游 id 以及当前是否禁用；真实可用性验证只调用启用模型。
+pub(crate) fn config_models_with_state(
+    config_path: &Path,
+    provider_id: &str,
+) -> Result<Vec<(String, String, bool)>, String> {
+    let text =
+        std::fs::read_to_string(config_path).map_err(|err| format!("读取配置失败：{err}"))?;
+    let root: Value = parse_to_serde_value(&text, &Default::default())
+        .map_err(|err| format!("JSONC 解析失败：{err}"))?;
+    let Some(models) = root
+        .get("providers")
+        .or_else(|| root.get("provider"))
+        .and_then(Value::as_object)
+        .and_then(|providers| providers.get(provider_id))
+        .and_then(|provider| provider.get("models"))
+        .and_then(Value::as_object)
+    else {
+        return Ok(Vec::new());
+    };
+    Ok(models
+        .iter()
+        .map(|(id, value)| {
+            let upstream = value
+                .get("modelID")
+                .and_then(Value::as_str)
+                .unwrap_or(id)
+                .to_string();
+            let disabled = value
+                .get("disabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            (id.clone(), upstream, disabled)
         })
         .collect())
 }
@@ -1008,6 +1046,263 @@ async fn probe_chat(
         message: reply.map(|text| truncate(&text, 120)),
         error: None,
         auth_source: target.auth_source.clone(),
+    }
+}
+
+/// 真实可用性验证的单次判定结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UseOutcome {
+    Usable,
+    Unusable,
+    Retryable,
+    Inconclusive,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct UseAttempt {
+    pub outcome: UseOutcome,
+    pub http_status: Option<u16>,
+    pub detail: Option<String>,
+}
+
+fn retest_transient_text(lower: &str) -> bool {
+    [
+        "rate limit",
+        "too many requests",
+        "quota",
+        "capacity",
+        "temporarily",
+        "temporary",
+        "concurrent",
+        "overloaded",
+        "try again",
+        "timeout",
+        "timed out",
+        "usage limit",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn retest_model_missing_text(lower: &str) -> bool {
+    [
+        "model not found",
+        "model_not_found",
+        "no such model",
+        "unknown model",
+        "invalid model",
+        "does not exist",
+        "not found",
+        "not available",
+        "unavailable",
+        "no longer available",
+        "deprecated",
+        "decommissioned",
+        "disabled",
+        "not supported",
+        "unsupported model",
+        "does not support",
+        "not enabled",
+        "no endpoints found",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn classify_retest_error(status: u16, message: &str) -> UseOutcome {
+    let lower = message.to_lowercase();
+    let transient = retest_transient_text(&lower);
+    let missing = retest_model_missing_text(&lower);
+    match status {
+        401 => UseOutcome::Unusable,
+        402 => {
+            if transient {
+                UseOutcome::Retryable
+            } else {
+                UseOutcome::Unusable
+            }
+        }
+        403 => {
+            if transient {
+                UseOutcome::Retryable
+            } else {
+                UseOutcome::Unusable
+            }
+        }
+        404 | 410 => {
+            if transient {
+                UseOutcome::Retryable
+            } else {
+                UseOutcome::Unusable
+            }
+        }
+        408 | 409 | 425 | 429 => UseOutcome::Retryable,
+        400 | 422 => {
+            if transient {
+                UseOutcome::Retryable
+            } else if missing {
+                UseOutcome::Unusable
+            } else {
+                UseOutcome::Inconclusive
+            }
+        }
+        500..=599 => UseOutcome::Retryable,
+        _ => {
+            if transient {
+                UseOutcome::Retryable
+            } else if missing {
+                UseOutcome::Unusable
+            } else {
+                UseOutcome::Inconclusive
+            }
+        }
+    }
+}
+
+fn valid_chat_envelope(style: &str, value: &Value) -> bool {
+    match style {
+        "anthropic" => {
+            let content_non_empty = value
+                .get("content")
+                .and_then(Value::as_array)
+                .is_some_and(|items| !items.is_empty());
+            let type_ok = value
+                .get("type")
+                .and_then(Value::as_str)
+                .map_or(true, |kind| kind == "message");
+            content_non_empty && type_ok
+        }
+        "google" => value
+            .get("candidates")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty()),
+        _ => value
+            .get("choices")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty()),
+    }
+}
+
+/// 根据 HTTP 状态码与响应体判断一次真实调用是否成功。
+/// 仅明确成功/明确失败给结论；临时错误交给上层重试，无法确认的错误记为未判定。
+pub(crate) fn classify_chat_attempt(
+    style: &str,
+    status: u16,
+    body: &str,
+    secret: Option<&str>,
+) -> (UseOutcome, Option<String>) {
+    let parsed = serde_json::from_str::<Value>(body).ok();
+    if (200..300).contains(&status) {
+        let Some(value) = parsed.as_ref() else {
+            return (
+                UseOutcome::Retryable,
+                Some(format!("HTTP {status} 但响应不是有效 JSON")),
+            );
+        };
+        let has_error = value.get("error").is_some_and(|error| {
+            !error.is_null() && error.as_str().map_or(true, |text| !text.trim().is_empty())
+        });
+        if has_error {
+            let raw = error_text(Some(value), body);
+            let cleaned = redact(&raw, secret);
+            let message = if cleaned.trim().is_empty() {
+                format!("HTTP {status}")
+            } else {
+                cleaned
+            };
+            let lower = message.to_lowercase();
+            let outcome = if retest_transient_text(&lower) {
+                UseOutcome::Retryable
+            } else if retest_model_missing_text(&lower) {
+                UseOutcome::Unusable
+            } else {
+                UseOutcome::Inconclusive
+            };
+            return (outcome, Some(message));
+        }
+        if !valid_chat_envelope(style, value) {
+            return (
+                UseOutcome::Retryable,
+                Some(format!("HTTP {status} 但响应不是有效对话结果")),
+            );
+        }
+        return (UseOutcome::Usable, None);
+    }
+    let raw = error_text(parsed.as_ref(), body);
+    let cleaned = redact(&raw, secret);
+    let message = if cleaned.trim().is_empty() {
+        format!("HTTP {status}")
+    } else {
+        cleaned
+    };
+    (classify_retest_error(status, &message), Some(message))
+}
+
+/// 向单个模型发送一次极小的真实对话请求，不经过本地网关。
+pub(crate) async fn probe_model_use_once(
+    client: &reqwest::Client,
+    base: &str,
+    auth_style: &str,
+    key: Option<&str>,
+    upstream: &str,
+) -> UseAttempt {
+    let key = key.filter(|value| !value.is_empty());
+    let model = normalize_model(auth_style, upstream);
+    let prompt = "Reply with exactly: OK";
+    let (endpoint, body) = match auth_style {
+        "anthropic" => (
+            format!("{base}/messages"),
+            json!({
+                "model": model,
+                "max_tokens": 16,
+                "messages": [{ "role": "user", "content": prompt }]
+            }),
+        ),
+        "google" => (
+            format!("{base}/models/{model}:generateContent"),
+            json!({
+                "contents": [{ "parts": [{ "text": prompt }] }],
+                "generationConfig": { "maxOutputTokens": 16 }
+            }),
+        ),
+        _ => (
+            format!("{base}/chat/completions"),
+            json!({
+                "model": model,
+                "messages": [{ "role": "user", "content": prompt }],
+                "max_tokens": 16,
+                "stream": false
+            }),
+        ),
+    };
+    let mut request = client.post(&endpoint).json(&body);
+    request = apply_auth(request, auth_style, key);
+    request = with_session(request, &endpoint, None);
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(err) => {
+            return UseAttempt {
+                outcome: UseOutcome::Retryable,
+                http_status: None,
+                detail: Some(redact(&format!("请求失败：{err}"), key)),
+            }
+        }
+    };
+    let status = response.status().as_u16();
+    let response_body = read_body(response).await;
+    if response_body.truncated {
+        return UseAttempt {
+            outcome: UseOutcome::Retryable,
+            http_status: Some(status),
+            detail: Some("响应体过大，未读取完整内容".into()),
+        };
+    }
+    let (outcome, detail) =
+        classify_chat_attempt(auth_style, status, &response_body.text, key);
+    UseAttempt {
+        outcome,
+        http_status: Some(status),
+        detail,
     }
 }
 
@@ -2040,6 +2335,63 @@ mod tests {
         assert_eq!(
             infer_auth_style("https://openrouter.ai/api/v1", None),
             "openai"
+        );
+    }
+
+    #[test]
+    fn classifies_real_use_attempts() {
+        let ok = r#"{"choices":[{"message":{"role":"assistant","content":"OK"}}]}"#;
+        assert_eq!(
+            classify_chat_attempt("openai", 200, ok, Some("secret")),
+            (UseOutcome::Usable, None)
+        );
+        let anthropic_ok = r#"{"type":"message","content":[{"type":"text","text":"OK"}]}"#;
+        assert_eq!(
+            classify_chat_attempt("anthropic", 200, anthropic_ok, None).0,
+            UseOutcome::Usable
+        );
+        let google_ok = r#"{"candidates":[{"content":{"parts":[{"text":"OK"}]}}]}"#;
+        assert_eq!(
+            classify_chat_attempt("google", 200, google_ok, None).0,
+            UseOutcome::Usable
+        );
+
+        let missing = r#"{"error":{"message":"The model does not exist"}}"#;
+        assert_eq!(
+            classify_chat_attempt("openai", 404, missing, None).0,
+            UseOutcome::Unusable
+        );
+        let limited = r#"{"error":{"message":"Rate limit exceeded, try again"}}"#;
+        assert_eq!(
+            classify_chat_attempt("openai", 429, limited, None).0,
+            UseOutcome::Retryable
+        );
+        let server = r#"{"error":{"message":"upstream unavailable"}}"#;
+        assert_eq!(
+            classify_chat_attempt("openai", 503, server, None).0,
+            UseOutcome::Retryable
+        );
+        let bad_request = r#"{"error":{"message":"invalid parameter: max_tokens"}}"#;
+        assert_eq!(
+            classify_chat_attempt("openai", 400, bad_request, None).0,
+            UseOutcome::Inconclusive
+        );
+        let disabled = r#"{"error":{"message":"model is disabled for this account"}}"#;
+        assert_eq!(
+            classify_chat_attempt("openai", 400, disabled, None).0,
+            UseOutcome::Unusable
+        );
+        let leaked = classify_chat_attempt("openai", 401, "bad key secret", Some("secret"));
+        assert_eq!(leaked.0, UseOutcome::Unusable);
+        assert_eq!(leaked.1.as_deref(), Some("bad key ***"));
+        assert_eq!(
+            classify_chat_attempt("openai", 200, "<html>login</html>", None).0,
+            UseOutcome::Retryable
+        );
+        let embedded_error = r#"{"error":{"message":"model not found"}}"#;
+        assert_eq!(
+            classify_chat_attempt("openai", 200, embedded_error, None).0,
+            UseOutcome::Unusable
         );
     }
 }

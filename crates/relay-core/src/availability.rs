@@ -101,6 +101,9 @@ pub struct NewCandidate {
     /// 是否已启用（免费模型按策略自动启用）。
     #[serde(default)]
     pub enabled: bool,
+    /// 批量引入后自动激活、尚未点击查看的候选。
+    #[serde(default)]
+    pub auto_imported: bool,
 }
 
 /// 链路里无法路由的步骤（引用缺失/已禁用/已下架）。
@@ -144,7 +147,7 @@ pub fn load_report() -> AvailabilityReport {
     read_json(&report_path()).unwrap_or_default()
 }
 
-fn save_report(report: &AvailabilityReport) {
+pub(crate) fn save_report(report: &AvailabilityReport) {
     if let Err(err) = write_json(&report_path(), report) {
         eprintln!("relay: 保存模型可用性结果失败：{err}");
     }
@@ -240,6 +243,12 @@ fn is_present(
 }
 
 async fn fetch_for_job(job: &Job) -> (Result<Vec<ModelInfo>, String>, &'static str) {
+    let Some(_probe_permit) = crate::probe_guard::try_acquire(&job.config_path, &job.provider) else {
+        return (
+            Err("该厂商正在进行真实可用性测试（重新测试），本轮跳过列表探测".into()),
+            "endpoint",
+        );
+    };
     match provider_endpoint(&job.config_path, &job.provider) {
         Ok((base_url, auth_style)) => {
             let key = resolve_for_provider(&job.config_path, &job.provider).secret;
@@ -458,6 +467,17 @@ async fn check_filtered(
                             continue;
                         };
                         if present {
+                            // 批量引入自动激活的免费旗舰：保持待查看的突出状态，
+                            // 直到用户点击「查看」才回到普通已启用/available。
+                            if model.auto_imported {
+                                model.last_seen = Some(now);
+                                model.last_checked = Some(now);
+                                model.evidence = Some(source.into());
+                                model.last_error = None;
+                                model.missing_since = None;
+                                model.confirmations = 0;
+                                continue;
+                            }
                             let was_problem =
                                 matches!(lifecycle::state_of(model), lifecycle::SUSPECT | lifecycle::DELISTED);
                             lifecycle::mark_available(model, now, source);
@@ -677,6 +697,7 @@ async fn check_filtered(
                     tools: model.tools,
                     first_seen: model.first_seen,
                     enabled: !model.disabled,
+                    auto_imported: model.auto_imported,
                 });
             }
         }

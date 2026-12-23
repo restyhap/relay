@@ -1275,6 +1275,55 @@ pub fn enable_model(config_path: &Path, provider_id: &str, model_id: &str) -> Re
     Ok(())
 }
 
+/// 从配置中批量彻底删除模型条目；返回实际删除的条目数。
+/// 同厂商其它模型和元数据保持不变，整批只写一次并创建配置快照。
+pub fn remove_models(
+    config_path: &Path,
+    provider_id: &str,
+    model_ids: &[String],
+) -> Result<usize, String> {
+    if model_ids.is_empty() {
+        return Ok(0);
+    }
+    let text =
+        std::fs::read_to_string(config_path).map_err(|err| format!("读取配置失败：{err}"))?;
+    let root_value: Value = parse_to_serde_value(&text, &Default::default())
+        .map_err(|err| format!("JSONC 解析失败：{err}"))?;
+    let mut models = root_value
+        .get("providers")
+        .or_else(|| root_value.get("provider"))
+        .and_then(Value::as_object)
+        .and_then(|providers| providers.get(provider_id))
+        .and_then(|provider| provider.get("models"))
+        .and_then(Value::as_object)
+        .cloned()
+        .ok_or_else(|| format!("厂商 `{provider_id}` 没有 models 块"))?;
+    let mut removed = 0usize;
+    for model_id in model_ids {
+        if models.remove(model_id).is_some() {
+            removed += 1;
+        }
+    }
+    if removed == 0 {
+        return Ok(0);
+    }
+    let updated = replace_models_map(&text, provider_id, &models)?;
+    parse_to_serde_value::<Value>(&updated, &Default::default())
+        .map_err(|err| format!("写入后解析失败：{err}"))?;
+    let _ = create_snapshot(config_path, "remove-model", None);
+    write_atomic_preserve(config_path, updated.as_bytes())?;
+    Ok(removed)
+}
+
+/// 从配置中彻底删除一个模型条目；返回是否确实删除了条目。
+pub fn remove_model(
+    config_path: &Path,
+    provider_id: &str,
+    model_id: &str,
+) -> Result<bool, String> {
+    Ok(remove_models(config_path, provider_id, &[model_id.to_string()])? > 0)
+}
+
 /// Disable several models at once (single snapshot + write). Existing entries
 /// keep their metadata and only get `disabled: true`; models unknown to the
 /// config are added as disabled stubs.
@@ -1939,6 +1988,37 @@ mod tests {
             value.pointer("/providers/acme/models/never-seen/disabled"),
             Some(&Value::Bool(true))
         );
+    }
+
+    #[test]
+    fn remove_model_deletes_only_target_entry() {
+        let file = build_temp(
+            r#"{ "providers": { "acme": { "name": "Acme", "models": {
+                "good": { "name": "Good" },
+                "bad": { "name": "Bad", "disabled": true }
+            } } } }"#,
+        );
+        assert!(remove_model(file.path(), "acme", "bad").unwrap());
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        let value: Value = parse_to_serde_value(&text, &Default::default()).unwrap();
+        assert!(value.pointer("/providers/acme/models/bad").is_none());
+        assert_eq!(
+            value.pointer("/providers/acme/models/good/name"),
+            Some(&Value::String("Good".into()))
+        );
+        assert!(!remove_model(file.path(), "acme", "bad").unwrap());
+        assert_eq!(
+            remove_models(
+                file.path(),
+                "acme",
+                &["good".to_string(), "missing".to_string()]
+            )
+            .unwrap(),
+            1
+        );
+        let text = std::fs::read_to_string(file.path()).unwrap();
+        let value: Value = parse_to_serde_value(&text, &Default::default()).unwrap();
+        assert!(value.pointer("/providers/acme/models/good").is_none());
     }
 
     #[test]

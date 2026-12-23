@@ -110,6 +110,7 @@ pub async fn run_free_check(
         message
     };
 
+    let _guard = crate::probe_guard::acquire(config_path, provider_id).await;
     let target = match free_probe_target(config_path, provider_id) {
         Ok(target) => target,
         Err(error) => return Err(emit_error(error)),

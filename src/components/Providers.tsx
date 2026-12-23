@@ -12,14 +12,18 @@ import {
   clearProbeCache,
   confirmAction,
   deleteProviderSecret,
+  disableModel,
   exportSecretToFile,
   hideUnselectedModels,
   probeProvider,
+  providerRetestSnapshot,
+  removeModel,
   removeProvider,
   reorderModels,
   reorderProviders,
   saveModelSelection,
   saveProviderSecret,
+  startProviderRetest,
   startFreeCheck,
   auditModels,
   syncProviderCatalog,
@@ -27,11 +31,15 @@ import {
 import type {
   ConfigSummary,
   FreeCheckEvent,
+  ModelRetestCheck,
   ProbeResult,
+  ProviderRetestEvent,
+  ProviderRetestReport,
   ProviderSummary,
+  RetestProgress,
 } from "../types";
 import { isTauri } from "../api";
-import { shortPath, providerDisplayName } from "../format";
+import { formatTime, shortPath, providerDisplayName } from "../format";
 import { useToast, useToastMessage } from "./Toast";
 import { probeFailure } from "../probeFailure";
 import { withTimeout } from "../withTimeout";
@@ -649,8 +657,20 @@ function ProviderCard({
   onRunFreeCheck: () => void;
 }) {
   const [probing, setProbing] = useState(false);
+  const [retestProgress, setRetestProgress] = useState<RetestProgress | null>(null);
+  const [retestReport, setRetestReport] = useState<ProviderRetestReport | null>(null);
+  const [retestLiveChecks, setRetestLiveChecks] = useState<
+    Record<string, ModelRetestCheck>
+  >({});
+  const [retestError, setRetestError] = useState<string | null>(null);
+  const [disablingModel, setDisablingModel] = useState<string | null>(null);
+  const [removingModel, setRemovingModel] = useState<string | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
   const pushToast = useToast();
+  const onAppliedRef = useRef(onApplied);
+  onAppliedRef.current = onApplied;
+  const tRef = useRef(t);
+  tRef.current = t;
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [keyOpen, setKeyOpen] = useState(false);
@@ -668,11 +688,45 @@ function ProviderCard({
   const showDisabled = showDisabledOverride ?? showDisabledGlobal;
   const isFreeModel = (model: { costInput: number | null; costOutput: number | null }) =>
     model.costInput === 0 && model.costOutput === 0;
+  const retestNewIds = useMemo(
+    () =>
+      new Set(
+        (retestReport?.models ?? [])
+          .filter((check) => check.origin === "new")
+          .map((check) => check.model),
+      ),
+    [retestReport],
+  );
   /** Ticking a model must always be possible, so disabled models are still
-   * listed here; the card's own "显示全部" switch reveals them. */
+   * listed here; the card's own "显示全部" switch reveals them. Models newly
+   * discovered and verified by the latest retest stay visible even while
+   * disabled, so the user can inspect and enable them in the table. */
   const visibleModels = (
     showFreeOnly ? models.filter(isFreeModel) : models
-  ).filter((model) => showDisabled || !model.disabled);
+  ).filter(
+    (model) =>
+      showDisabled || !model.disabled || retestNewIds.has(model.id),
+  );
+  const modelRetestChecks = useMemo(() => {
+    const map = new Map<string, ModelRetestCheck>();
+    if (probing) {
+      for (const [id, check] of Object.entries(retestLiveChecks)) {
+        map.set(id, check);
+      }
+    } else if (retestReport) {
+      for (const check of retestReport.models) {
+        map.set(check.model, check);
+      }
+    }
+    return map;
+  }, [probing, retestLiveChecks, retestReport]);
+  const probingModelId =
+    probing &&
+    retestProgress?.phase === "probing" &&
+    retestProgress.lastModel &&
+    !retestLiveChecks[retestProgress.lastModel]
+      ? retestProgress.lastModel
+      : null;
   const hasPriceData = provider.models.some(
     (model) =>
       model.costInput != null ||
@@ -712,6 +766,96 @@ function ProviderCard({
       onApplied();
     })().finally(() => setMetaSyncing(false));
   }, [open, provider.modelCount, hasPriceData, configPath, provider.id, onApplied]);
+
+  // 真实可用性验证由后端保护任务托管：监听进度、恢复上次结果，跨组件挂载不丢状态。
+  useEffect(() => {
+    if (!open || !isTauri()) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+
+    const handleRetestEvent = (payload: ProviderRetestEvent) => {
+      if (payload.configPath !== configPath || payload.providerId !== provider.id) {
+        return;
+      }
+      setRetestProgress({
+        phase: payload.phase,
+        done: payload.done,
+        total: payload.total,
+        lastModel: payload.lastModel,
+        lastStatus: payload.lastStatus,
+      });
+      if (payload.check) {
+        const check = payload.check;
+        setRetestLiveChecks((current) => ({ ...current, [check.model]: check }));
+      }
+      if (!payload.finished) {
+        setProbing(true);
+        return;
+      }
+      setProbing(false);
+      setRetestProgress(null);
+      setRetestLiveChecks({});
+      setRetestError(payload.error);
+      if (payload.error) {
+        showToast(
+          "danger",
+          `${tRef.current("retest.failed")} · ${payload.error}`,
+        );
+        return;
+      }
+      const report = payload.report;
+      if (!report) return;
+      setRetestReport(report);
+      const summary = tRef.current("retest.toastSummary")
+        .replace("{usable}", String(report.usable))
+        .replace("{unusable}", String(report.unusable))
+        .replace("{inconclusive}", String(report.inconclusive));
+      showToast(
+        report.unusable + report.inconclusive > 0 ? "danger" : "ok",
+        summary,
+      );
+      if (report.modelsSynced || report.addedModels > 0) {
+        onAppliedRef.current();
+      }
+    };
+
+    void import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<ProviderRetestEvent>("provider-retest-event", (event) => {
+          handleRetestEvent(event.payload);
+        }),
+      )
+      .then((fn) => {
+        if (disposed) {
+          fn();
+          return;
+        }
+        unlisten = fn;
+        return providerRetestSnapshot(configPath, provider.id).then((snapshot) => {
+          if (disposed) return;
+          setProbing(snapshot.running);
+          setRetestProgress(snapshot.running ? snapshot.progress : null);
+          setRetestLiveChecks({});
+          if (snapshot.report) {
+            setRetestReport(snapshot.report);
+            setRetestError(null);
+            // 任务可能在卡片折叠/页面离开期间完成并已把新模型写回配置，重开时刷新一次。
+            if (snapshot.report.addedModels > 0) {
+              onAppliedRef.current();
+            }
+          }
+        });
+      })
+      .catch((err) => {
+        console.warn("provider retest listener/snapshot failed", err);
+      });
+
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, configPath, provider.id]);
 
   useEffect(() => {
     const enabled = new Set(
@@ -802,28 +946,104 @@ function ProviderCard({
     }
   }
 
-  async function runProbe() {
-    setProbing(true);
+  function retestButtonLabel() {
+    if (!probing) {
+      return provider.modelCount > 0 ? t("probe.retest") : t("probe.models");
+    }
+    const phase = retestProgress?.phase;
+    if (phase === "queued") return t("retest.queued");
+    if (phase === "models") return t("retest.checkingModels");
+    if (phase === "probing") {
+      const done = retestProgress?.done ?? 0;
+      const total = retestProgress?.total ?? provider.enabledModelCount;
+      if (total > 0) {
+        return t("retest.runningProgress")
+          .replace("{done}", String(done))
+          .replace("{total}", String(total));
+      }
+    }
+    return t("retest.running");
+  }
+
+  async function disableUnusableModel(modelId: string) {
+    if (disablingModel) return;
+    setDisablingModel(modelId);
     setActionError(null);
     try {
-      const result = await probeProvider(configPath, provider.id, "models");
-      if (result.ok) {
-        // The backend merges the returned models into the config and catalog.
-        onApplied();
-      }
-      showToast(
-        result.ok ? "ok" : "danger",
-        result.ok
-          ? `${t("probe.ok")} · ${result.modelCount ?? 0} ${t("stat.models")} · ${result.latencyMs} ms`
-          : `${t("probe.failed")} · ${probeMessage(result)}`,
-      );
+      await disableModel(configPath, provider.id, modelId);
+      setSelected((current) => {
+        const next = new Set(current);
+        next.delete(modelId);
+        return next;
+      });
+      setSavedSelection((current) => {
+        const next = new Set(current);
+        next.delete(modelId);
+        return next;
+      });
+      showToast("ok", t("retest.disabledToast").replace("{model}", modelId));
+      onApplied();
     } catch (err) {
-      showToast(
-        "danger",
-        `${t("probe.failed")} · ${err instanceof Error ? err.message : String(err)}`,
-      );
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
+      setDisablingModel(null);
+    }
+  }
+
+  async function removeUnlistedModel(modelId: string) {
+    if (removingModel) return;
+    setRemovingModel(modelId);
+    setActionError(null);
+    try {
+      const removed = await removeModel(configPath, provider.id, modelId);
+      setSelected((current) => {
+        const next = new Set(current);
+        next.delete(modelId);
+        return next;
+      });
+      setSavedSelection((current) => {
+        const next = new Set(current);
+        next.delete(modelId);
+        return next;
+      });
+      if (removed) {
+        showToast("ok", t("retest.removedToast").replace("{model}", modelId));
+      }
+      onApplied();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRemovingModel(null);
+    }
+  }
+
+  async function runProbe() {
+    if (probing) return;
+    setActionError(null);
+    setRetestError(null);
+    setRetestLiveChecks({});
+    setProbing(true);
+    setRetestProgress({
+      phase: "starting",
+      done: 0,
+      total: provider.enabledModelCount,
+      lastModel: null,
+      lastStatus: null,
+    });
+    try {
+      await startProviderRetest(configPath, provider.id);
+    } catch (err) {
       setProbing(false);
+      setRetestProgress(null);
+      setActionError(`${t("retest.failed")} · ${err instanceof Error ? err.message : String(err)}`);
+      try {
+        const snapshot = await providerRetestSnapshot(configPath, provider.id);
+        setProbing(snapshot.running);
+        setRetestProgress(snapshot.running ? snapshot.progress : null);
+        if (snapshot.report) setRetestReport(snapshot.report);
+      } catch (snapshotErr) {
+        console.warn("provider retest snapshot failed", snapshotErr);
+      }
     }
   }
 
@@ -1011,12 +1231,9 @@ function ProviderCard({
               className="btn small"
               onClick={() => void runProbe()}
               disabled={probing}
+              title={t("retest.buttonHint")}
             >
-              {probing
-                ? t("probe.running")
-                : provider.modelCount > 0
-                  ? t("probe.retest")
-                  : t("probe.models")}
+              {retestButtonLabel()}
             </button>
             <button
               type="button"
@@ -1067,6 +1284,40 @@ function ProviderCard({
             ) : null}
           </div>
 
+          {probing || retestError || retestReport ? (
+            <div className="retest-panel">
+              {probing ? (
+                <div className="retest-progress">
+                  <strong>{t("retest.running")}</strong>
+                  <span className="muted">
+                    {retestProgress?.phase === "queued"
+                      ? t("retest.queuedHint")
+                      : retestProgress?.phase === "models"
+                        ? t("retest.checkingModelsHint")
+                        : retestProgress?.phase === "probing" &&
+                            retestProgress.lastModel
+                          ? t("retest.currentModel").replace(
+                              "{model}",
+                              retestProgress.lastModel,
+                            )
+                          : t("retest.guardHint")}
+                  </span>
+                </div>
+              ) : null}
+              {retestError ? (
+                <div className="inline-error">{retestError}</div>
+              ) : null}
+              {retestReport ? (
+                <RetestReportPanel
+                  report={retestReport}
+                  enabledModels={provider.models
+                    .filter((model) => !model.disabled)
+                    .map((model) => model.id)}
+                  t={t}
+                />
+              ) : null}
+            </div>
+          ) : null}
 
           {provider.modelCount > 0 ? (
             <div className="model-select-bar">
@@ -1141,6 +1392,12 @@ function ProviderCard({
               selectable
               selected={selected}
               onToggle={toggleSelected}
+              retestChecks={modelRetestChecks}
+              probingModelId={probingModelId}
+              disablingModelId={disablingModel}
+              onDisableModel={(modelId) => void disableUnusableModel(modelId)}
+              removingModelId={removingModel}
+              onRemoveModel={(modelId) => void removeUnlistedModel(modelId)}
               droppableId={`model|${configPath}|${provider.id}`}
               reorderable={!showFreeOnly}
               onReorder={
@@ -1243,5 +1500,85 @@ function ProviderCard({
       ) : null}
 
     </article>
+  );
+}
+
+function RetestReportPanel({
+  report,
+  enabledModels,
+  t,
+}: {
+  report: ProviderRetestReport;
+  enabledModels: string[];
+  t: (k: string) => string;
+}) {
+  const testedIds = new Set(report.models.map((check) => check.model));
+  const stale = enabledModels.some((id) => !testedIds.has(id));
+  const testedNew = report.models.filter(
+    (check) => check.origin === "new",
+  ).length;
+  const testedEnabled = report.total - testedNew;
+
+  return (
+    <div className="retest-report">
+      <div className="retest-report-head">
+        <strong title={t("retest.guardHint")}>{t("retest.title")}</strong>
+        <span className="muted">
+          {t("retest.last").replace(
+            "{time}",
+            formatTime(report.checkedAt * 1000),
+          )}
+        </span>
+        <Badge tone={report.usable > 0 ? "ok" : "muted"}>
+          {`${t("retest.status.usable")} ${report.usable}`}
+        </Badge>
+        <Badge tone={report.unusable > 0 ? "danger" : "muted"}>
+          {`${t("retest.status.unusable")} ${report.unusable}`}
+        </Badge>
+        <Badge tone={report.inconclusive > 0 ? "warn" : "muted"}>
+          {`${t("retest.status.inconclusive")} ${report.inconclusive}`}
+        </Badge>
+      </div>
+      <p className="hint retest-meta-line">
+        {t("retest.coverage")
+          .replace("{total}", String(report.total))
+          .replace("{enabled}", String(testedEnabled))
+          .replace("{new}", String(testedNew))}
+        {report.skippedDisabled > 0
+          ? ` · ${t("retest.skippedDisabled").replace(
+              "{n}",
+              String(report.skippedDisabled),
+            )}`
+          : ""}
+      </p>
+      <p className="hint retest-meta-line">
+        {report.modelsOk
+          ? t("retest.modelsOk").replace("{n}", String(report.modelsCount ?? 0))
+          : report.modelsError
+            ? t("retest.modelsFailed").replace("{error}", report.modelsError)
+            : t("retest.modelsSkipped")}
+      </p>
+      {report.modelsSynced && report.addedModels > 0 ? (
+        <p className="hint retest-meta-line">
+          {t("retest.synced").replace("{n}", String(report.addedModels))}
+        </p>
+      ) : null}
+      {report.syncError ? (
+        <p className="hint retest-warn-line">
+          {t("retest.syncFailed").replace("{error}", report.syncError)}
+        </p>
+      ) : null}
+      {report.waitedForGuard ? (
+        <p className="hint retest-meta-line">{t("retest.waitedGuard")}</p>
+      ) : null}
+      {stale ? (
+        <p className="hint retest-warn-line">{t("retest.stale")}</p>
+      ) : null}
+      {report.total === 0 ? (
+        <p className="hint retest-meta-line">
+          {report.modelsOk ? t("retest.noEnabledOk") : t("retest.noEnabledFailed")}
+        </p>
+      ) : null}
+    </div>
   );
 }

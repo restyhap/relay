@@ -178,6 +178,13 @@ pub async fn audit_models(
     disable_broken: bool,
 ) -> Result<AuditReport, String> {
     let targets = targets(config_path, only_provider)?;
+    let mut providers: Vec<String> = targets.iter().map(|target| target.provider.clone()).collect();
+    providers.sort();
+    providers.dedup();
+    let mut _guards = Vec::new();
+    for provider in &providers {
+        _guards.push(crate::probe_guard::acquire(config_path, provider).await);
+    }
     let tested = targets.len();
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))

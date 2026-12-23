@@ -1,6 +1,15 @@
 import { useState } from "react";
-import { enableModel, disableModel, writeConfigSection } from "../api";
+import {
+  confirmAction,
+  disableModel,
+  enableModel,
+  importCandidates,
+  removeModels,
+  reviewCandidate,
+  writeConfigSection,
+} from "../api";
 import type {
+  CandidateImportTarget,
   ConfigSummary,
   EnvironmentReport,
   MissingModel,
@@ -14,7 +23,7 @@ import { isWarningIgnored } from "../permanentIgnores";
 import { Badge } from "./Badge";
 import { Logo } from "./Logo";
 import { EnvironmentSetup } from "./EnvironmentSetup";
-import { useToastMessage } from "./Toast";
+import { useToast, useToastMessage } from "./Toast";
 
 function scopeTone(scope: string) {
   return scope === "project" ? "ok" : scope === "env" ? "warn" : "accent";
@@ -57,9 +66,13 @@ export function Overview({
 }) {
   const [savingDefault, setSavingDefault] = useState(false);
   const [disabling, setDisabling] = useState<string | null>(null);
+  const [batchDeleting, setBatchDeleting] = useState(false);
   const [enablingCandidate, setEnablingCandidate] = useState<string | null>(null);
+  const [importingCandidates, setImportingCandidates] = useState(false);
+  const [reviewingCandidate, setReviewingCandidate] = useState<string | null>(null);
   const setDefaultError = useToastMessage("danger");
   const setAvailabilityError = useToastMessage("danger");
+  const pushToast = useToast();
   const providerIds = new Set<string>();
   const modelStates = new Map<string, boolean>();
 
@@ -170,8 +183,7 @@ export function Overview({
   const candidates = availability?.candidates ?? [];
   const autoDisabled = availability?.autoDisabled ?? [];
 
-  async function enableCandidate(candidate: NewCandidate) {
-    if (enablingCandidate) return;
+  function candidateConfigPath(candidate: NewCandidate): string | null {
     const target = configs.find(
       (config) =>
         config.file.exists &&
@@ -181,14 +193,20 @@ export function Overview({
             provider.models.some((model) => model.id === candidate.modelId),
         ),
     );
-    if (!target) {
+    return target?.file.path ?? null;
+  }
+
+  async function enableCandidate(candidate: NewCandidate) {
+    if (enablingCandidate) return;
+    const configPath = candidateConfigPath(candidate);
+    if (!configPath) {
       setAvailabilityError(t("avail.candidate.missingInConfig"));
       return;
     }
     setEnablingCandidate(candidate.key);
     setAvailabilityError(null);
     try {
-      await enableModel(target.file.path, candidate.provider, candidate.modelId);
+      await enableModel(configPath, candidate.provider, candidate.modelId);
       if (availability) {
         onAvailabilityChange({
           ...availability,
@@ -202,6 +220,153 @@ export function Overview({
       setAvailabilityError(err instanceof Error ? err.message : String(err));
     } finally {
       setEnablingCandidate(null);
+    }
+  }
+
+  async function deleteMissingModels() {
+    if (!availability || missingTotal === 0 || batchDeleting) return;
+    const proceed = await confirmAction(
+      t("avail.batchDeleteConfirm").replace("{n}", String(missingTotal)),
+      t("avail.batchDelete"),
+    );
+    if (!proceed) return;
+    setBatchDeleting(true);
+    setAvailabilityError(null);
+    const groups = new Map<
+      string,
+      { configPath: string; provider: string; modelIds: string[] }
+    >();
+    for (const { provider, model } of availabilityRows) {
+      const groupKey = `${provider.configPath} ${provider.provider}`;
+      let group = groups.get(groupKey);
+      if (!group) {
+        group = {
+          configPath: provider.configPath,
+          provider: provider.provider,
+          modelIds: [],
+        };
+        groups.set(groupKey, group);
+      }
+      group.modelIds.push(model.model);
+    }
+    const removedKeys = new Set<string>();
+    const failures: string[] = [];
+    let removedTotal = 0;
+    try {
+      for (const group of groups.values()) {
+        try {
+          removedTotal += await removeModels(
+            group.configPath,
+            group.provider,
+            group.modelIds,
+          );
+          for (const modelId of group.modelIds) {
+            removedKeys.add(
+              `${group.configPath}|${group.provider}|${modelId}`,
+            );
+          }
+        } catch (err) {
+          failures.push(
+            `${group.provider}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+      if (removedKeys.size > 0) {
+        onAvailabilityChange({
+          ...availability,
+          providers: availability.providers.map((item) => ({
+            ...item,
+            missing: item.missing.filter(
+              (model) =>
+                !removedKeys.has(
+                  `${item.configPath}|${item.provider}|${model.model}`,
+                ),
+            ),
+          })),
+        });
+        onApplied();
+      }
+      if (failures.length > 0) {
+        setAvailabilityError(failures.join("；"));
+      } else {
+        pushToast(
+          "ok",
+          t("avail.batchDeleted").replace("{n}", String(removedTotal)),
+        );
+      }
+    } finally {
+      setBatchDeleting(false);
+    }
+  }
+
+  async function importAllCandidates() {
+    if (!availability || candidates.length === 0 || importingCandidates) return;
+    const targets: CandidateImportTarget[] = [];
+    for (const candidate of candidates) {
+      const configPath = candidateConfigPath(candidate);
+      if (!configPath) continue;
+      targets.push({
+        configPath,
+        provider: candidate.provider,
+        modelId: candidate.modelId,
+        key: candidate.key,
+      });
+    }
+    if (targets.length === 0) {
+      setAvailabilityError(t("avail.candidate.missingInConfig"));
+      return;
+    }
+    setImportingCandidates(true);
+    setAvailabilityError(null);
+    try {
+      const outcome = await importCandidates(targets);
+      const imported = new Set(outcome.importedKeys);
+      const autoActivated = new Set(outcome.autoActivatedKeys);
+      onAvailabilityChange({
+        ...availability,
+        candidates: candidates.flatMap((candidate) => {
+          if (!imported.has(candidate.key)) return [candidate];
+          if (autoActivated.has(candidate.key)) {
+            return [{ ...candidate, enabled: true, autoImported: true }];
+          }
+          return [];
+        }),
+      });
+      onApplied();
+      pushToast(
+        "ok",
+        (outcome.autoActivatedKeys.length > 0
+          ? t("avail.candidatesImportedAuto")
+          : t("avail.candidatesImported")
+        )
+          .replace("{n}", String(outcome.importedKeys.length))
+          .replace("{auto}", String(outcome.autoActivatedKeys.length)),
+      );
+    } catch (err) {
+      setAvailabilityError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setImportingCandidates(false);
+    }
+  }
+
+  async function reviewAutoCandidate(candidate: NewCandidate) {
+    if (!availability || reviewingCandidate) return;
+    setReviewingCandidate(candidate.key);
+    setAvailabilityError(null);
+    try {
+      await reviewCandidate(candidate.key);
+      onAvailabilityChange({
+        ...availability,
+        candidates: (availability.candidates ?? []).map((item) =>
+          item.key === candidate.key
+            ? { ...item, autoImported: false, enabled: true }
+            : item,
+        ),
+      });
+    } catch (err) {
+      setAvailabilityError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReviewingCandidate(null);
     }
   }
 
@@ -310,12 +475,27 @@ export function Overview({
 
       <section className="panel">
         <div className="panel-head">
-          <h2>{t("avail.title")}</h2>
+          <h2>{t("avail.unavailableTitle")}</h2>
           <div className="avail-actions">
             {checkedAtMs ? (
               <span className="muted avail-time">
                 {t("avail.last").replace("{time}", formatTime(checkedAtMs))}
               </span>
+            ) : null}
+            {missingTotal > 0 ? (
+              <button
+                type="button"
+                className="btn small danger"
+                onClick={() => void deleteMissingModels()}
+                disabled={availabilityChecking || batchDeleting}
+              >
+                {batchDeleting
+                  ? t("avail.batchDeleting")
+                  : t("avail.batchDelete").replace(
+                      "{n}",
+                      String(missingTotal),
+                    )}
+              </button>
             ) : null}
             <button
               type="button"
@@ -328,6 +508,7 @@ export function Overview({
             </button>
           </div>
         </div>
+        <div className="avail-scroll">
 
         {missingTotal > 0 ? (
           <div className="note-warn">
@@ -453,58 +634,6 @@ export function Overview({
                 </ul>
               </div>
             ) : null}
-            {candidates.length > 0 ? (
-              <div className="avail-candidates">
-                <p className="hint avail-meta">{t("avail.candidatesTitle")}</p>
-                <ul className="warn-list avail-list">
-                  {candidates.map((candidate) => {
-                    const tier =
-                      candidate.tier === "flagship" || candidate.tier === "small"
-                        ? candidate.tier
-                        : "standard";
-                    return (
-                      <li key={candidate.key}>
-                        <Badge tone={tier === "flagship" ? "accent" : "muted"}>
-                          {t(`avail.candidate.${tier}`)}
-                        </Badge>
-                        <span className="warn-text">
-                          <span className="mono">{candidate.provider}</span>
-                          <span className="muted"> · </span>
-                          {candidate.name ?? candidate.modelId}
-                          {candidate.context ? (
-                            <span className="muted">
-                              {" "}
-                              · {Math.round(candidate.context / 1000)}k ctx
-                            </span>
-                          ) : null}
-                          {candidate.costInput != null ? (
-                            <span className="muted">
-                              {" "}
-                              · ${candidate.costInput}/$
-                              {candidate.costOutput ?? "?"} per M
-                            </span>
-                          ) : null}
-                        </span>
-                        {candidate.enabled ? (
-                          <span className="muted">{t("avail.candidate.enabled")}</span>
-                        ) : (
-                          <button
-                            type="button"
-                            className="link-btn"
-                            onClick={() => void enableCandidate(candidate)}
-                            disabled={enablingCandidate !== null}
-                          >
-                            {enablingCandidate === candidate.key
-                              ? t("avail.candidate.enabling")
-                              : t("avail.candidate.enable")}
-                          </button>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-            ) : null}
             {availabilityErrors.length > 0 ? (
               <p
                 className="muted avail-errors"
@@ -539,6 +668,110 @@ export function Overview({
             </button>
           </div>
         )}
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="panel-head">
+          <h2>{t("avail.candidatesModuleTitle")}</h2>
+          <div className="avail-actions">
+            {candidates.length > 0 ? (
+              <button
+                type="button"
+                className="btn small primary"
+                onClick={() => void importAllCandidates()}
+                disabled={importingCandidates}
+                title={t("avail.candidatesImportHint")}
+              >
+                {importingCandidates
+                  ? t("avail.candidatesImporting")
+                  : t("avail.candidatesImport").replace(
+                      "{n}",
+                      String(candidates.length),
+                    )}
+              </button>
+            ) : null}
+          </div>
+        </div>
+        <div className="avail-scroll">
+          {!checkedAtMs ? (
+            <p className="hint">{t("avail.candidatesNever")}</p>
+          ) : candidates.length === 0 ? (
+            <div className="ok-row">{t("avail.candidatesEmpty")}</div>
+          ) : (
+            <>
+              <p className="hint avail-meta">{t("avail.candidatesTitle")}</p>
+              <ul className="warn-list avail-list">
+                {candidates.map((candidate) => {
+                  const tier =
+                    candidate.tier === "flagship" || candidate.tier === "small"
+                      ? candidate.tier
+                      : "standard";
+                  return (
+                    <li key={candidate.key}>
+                      <Badge tone={tier === "flagship" ? "accent" : "muted"}>
+                        {t(`avail.candidate.${tier}`)}
+                      </Badge>
+                      <span className="warn-text">
+                        <span className="mono">{candidate.provider}</span>
+                        <span className="muted"> · </span>
+                        {candidate.name ?? candidate.modelId}
+                        {candidate.context ? (
+                          <span className="muted">
+                            {" "}
+                            · {Math.round(candidate.context / 1000)}k ctx
+                          </span>
+                        ) : null}
+                        {candidate.costInput != null ? (
+                          <span className="muted">
+                            {" "}
+                            · ${candidate.costInput}/$
+                            {candidate.costOutput ?? "?"} per M
+                          </span>
+                        ) : null}
+                      </span>
+                      {candidate.enabled ? (
+                        candidate.autoImported ? (
+                          <span className="candidate-auto-state">
+                            <Badge tone="accent">
+                              {t("avail.candidate.autoActivated")}
+                            </Badge>
+                            <button
+                              type="button"
+                              className="link-btn"
+                              onClick={() => void reviewAutoCandidate(candidate)}
+                              disabled={reviewingCandidate !== null}
+                              title={t("avail.candidate.viewHint")}
+                            >
+                              {reviewingCandidate === candidate.key
+                                ? t("avail.candidate.viewing")
+                                : t("avail.candidate.view")}
+                            </button>
+                          </span>
+                        ) : (
+                          <span className="muted">
+                            {t("avail.candidate.enabled")}
+                          </span>
+                        )
+                      ) : (
+                        <button
+                          type="button"
+                          className="link-btn"
+                          onClick={() => void enableCandidate(candidate)}
+                          disabled={enablingCandidate !== null}
+                        >
+                          {enablingCandidate === candidate.key
+                            ? t("avail.candidate.enabling")
+                            : t("avail.candidate.enable")}
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
+        </div>
       </section>
 
       <section className="panel">

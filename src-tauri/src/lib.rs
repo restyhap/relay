@@ -878,6 +878,158 @@ fn cancel_free_check(jobs: tauri::State<'_, FreeCheckJobs>, job_id: String) -> b
     cancelled.is_ok()
 }
 
+#[derive(Clone)]
+struct ActiveRetest {
+    job_id: String,
+    progress: RetestProgress,
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RetestProgress {
+    phase: String,
+    done: usize,
+    total: usize,
+    last_model: Option<String>,
+    last_status: Option<String>,
+}
+
+#[derive(Default)]
+struct RetestJobs(Arc<Mutex<std::collections::HashMap<String, ActiveRetest>>>);
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProviderRetestSnapshot {
+    running: bool,
+    job_id: Option<String>,
+    progress: Option<RetestProgress>,
+    report: Option<relay_core::ProviderRetestReport>,
+}
+
+#[tauri::command]
+async fn start_provider_retest(
+    app: tauri::AppHandle,
+    jobs: tauri::State<'_, RetestJobs>,
+    config_path: String,
+    provider_id: String,
+) -> Result<String, String> {
+    let job_key = format!("{config_path}|{provider_id}");
+    let job_id = relay_core::store::short_id("retest");
+    {
+        let mut map = jobs.0.lock().map_err(|err| err.to_string())?;
+        if let Some(active) = map.get(&job_key) {
+            return Err(format!(
+                "该厂商正在进行真实可用性测试（{}），请等待完成。",
+                active.job_id
+            ));
+        }
+        map.insert(
+            job_key.clone(),
+            ActiveRetest {
+                job_id: job_id.clone(),
+                progress: RetestProgress {
+                    phase: "starting".into(),
+                    done: 0,
+                    total: 0,
+                    last_model: None,
+                    last_status: None,
+                },
+            },
+        );
+    }
+
+    let app_handle = app.clone();
+    let jobs_map = jobs.0.clone();
+    let job_id_for_task = job_id.clone();
+    let key_for_task = job_key;
+    tauri::async_runtime::spawn(async move {
+        let app_for_sink = app_handle.clone();
+        let map_for_sink = jobs_map.clone();
+        let key_for_sink = key_for_task.clone();
+        let job_for_sink = job_id_for_task.clone();
+        let sink: relay_core::RetestSink = Arc::new(move |event| {
+            match map_for_sink.lock() {
+                Ok(mut map) => {
+                    if let Some(active) = map.get_mut(&key_for_sink) {
+                        if active.job_id == job_for_sink {
+                            active.progress = RetestProgress {
+                                phase: event.phase.clone(),
+                                done: event.done,
+                                total: event.total,
+                                last_model: event.last_model.clone(),
+                                last_status: event.last_status.clone(),
+                            };
+                        }
+                    }
+                }
+                Err(err) => eprintln!("relay: retest progress lock poisoned: {err}"),
+            }
+            if let Some(window) = app_for_sink.get_webview_window("main") {
+                let _ = window.emit("provider-retest-event", &event);
+            }
+        });
+        let result =
+            relay_core::run_provider_retest(Path::new(&config_path), &provider_id, sink).await;
+        match result {
+            Ok(report) => {
+                if report.models_ok {
+                    if let Err(err) = refresh_gateway(app_handle).await {
+                        eprintln!(
+                            "relay: gateway refresh after model list sync failed: {err}"
+                        );
+                    }
+                }
+            }
+            Err(err) => {
+                eprintln!("relay: provider retest job {job_id_for_task} failed: {err}")
+            }
+        }
+        match jobs_map.lock() {
+            Ok(mut map) => {
+                let is_same_job = map
+                    .get(&key_for_task)
+                    .map(|active| active.job_id == job_id_for_task)
+                    .unwrap_or(false);
+                if is_same_job {
+                    map.remove(&key_for_task);
+                }
+            }
+            Err(err) => eprintln!("relay: retest jobs lock poisoned: {err}"),
+        }
+    });
+    Ok(job_id)
+}
+
+#[tauri::command]
+fn provider_retest_snapshot(
+    jobs: tauri::State<'_, RetestJobs>,
+    config_path: String,
+    provider_id: String,
+) -> Result<ProviderRetestSnapshot, String> {
+    let job_key = format!("{config_path}|{provider_id}");
+    let active = jobs
+        .0
+        .lock()
+        .map_err(|err| err.to_string())?
+        .get(&job_key)
+        .cloned();
+    let report = relay_core::load_provider_retest(Path::new(&config_path), &provider_id);
+    Ok(match active {
+        Some(active) => ProviderRetestSnapshot {
+            running: true,
+            job_id: Some(active.job_id),
+            progress: Some(active.progress),
+            report,
+        },
+        None => ProviderRetestSnapshot {
+            running: false,
+            job_id: None,
+            progress: None,
+            report,
+        },
+    })
+}
+
 #[tauri::command]
 async fn validate_config(config_path: String) -> SchemaReport {
     relay_core::validate_config(Path::new(&config_path)).await
@@ -1003,6 +1155,57 @@ async fn disable_model(
         eprintln!("relay: gateway refresh after model disable failed: {err}");
     }
     Ok(())
+}
+
+#[tauri::command]
+async fn remove_model(
+    app: tauri::AppHandle,
+    config_path: String,
+    provider_id: String,
+    model_id: String,
+) -> Result<bool, String> {
+    let removed = relay_core::remove_model(Path::new(&config_path), &provider_id, &model_id)?;
+    if removed {
+        if let Err(err) = refresh_gateway(app).await {
+            eprintln!("relay: gateway refresh after model remove failed: {err}");
+        }
+    }
+    Ok(removed)
+}
+
+#[tauri::command]
+async fn remove_models(
+    app: tauri::AppHandle,
+    config_path: String,
+    provider_id: String,
+    model_ids: Vec<String>,
+) -> Result<usize, String> {
+    let removed = relay_core::remove_models(Path::new(&config_path), &provider_id, &model_ids)?;
+    if removed > 0 {
+        if let Err(err) = refresh_gateway(app).await {
+            eprintln!("relay: gateway refresh after batch model remove failed: {err}");
+        }
+    }
+    Ok(removed)
+}
+
+#[tauri::command]
+async fn import_candidates(
+    app: tauri::AppHandle,
+    targets: Vec<relay_core::CandidateTarget>,
+) -> Result<relay_core::CandidateImportOutcome, String> {
+    let outcome = relay_core::import_candidates(&targets)?;
+    if !outcome.auto_activated_keys.is_empty() {
+        if let Err(err) = refresh_gateway(app).await {
+            eprintln!("relay: gateway refresh after candidate import failed: {err}");
+        }
+    }
+    Ok(outcome)
+}
+
+#[tauri::command]
+fn review_candidate(key: String) -> Result<bool, String> {
+    relay_core::review_candidate(&key)
 }
 
 /// 启用一个已存在的模型条目（候选池「启用」按钮，只把该条目的 disabled 置回 false）。
@@ -1544,6 +1747,7 @@ pub fn run() {
         )
         .manage(GatewayState::default())
         .manage(FreeCheckJobs::default())
+        .manage(RetestJobs::default())
         .manage(EvalJobs::default())
         .setup(move |app| {
             let open = MenuItem::with_id(app, "open", "打开 Relay", true, None::<&str>)?;
@@ -1617,6 +1821,10 @@ pub fn run() {
             remove_provider,
             set_model_selection,
             disable_model,
+            remove_model,
+            remove_models,
+            import_candidates,
+            review_candidate,
             save_model_selection,
             sync_provider_catalog,
             hide_unselected_models,
@@ -1658,6 +1866,8 @@ pub fn run() {
             delete_score_anchor,
             start_free_check,
             cancel_free_check,
+            start_provider_retest,
+            provider_retest_snapshot,
             ai_free_audit,
             preview_config_import,
             apply_config_import,

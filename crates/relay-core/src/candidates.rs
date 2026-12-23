@@ -1,0 +1,160 @@
+//! 概览「新增候选」的批量引入与自动激活确认。
+//!
+//! 批量引入规则：
+//! - 免费且分级为旗舰（`tier=flagship`、明确 0 价格、支持工具）的候选：
+//!   自动激活写入对应厂商队列，并保留 `candidate` + `auto_imported` 标记，
+//!   供界面与普通「启用」状态区分；
+//! - 其余候选：完成引入并转为 `available`，配置保持原样（通常为禁用）；
+//! - 点击「查看」后清除 `auto_imported`，状态与普通已启用候选一致。
+
+use crate::catalog::{self, CatalogModel};
+use crate::lifecycle;
+use crate::provider;
+use crate::store::now_secs;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CandidateTarget {
+    pub config_path: String,
+    pub provider: String,
+    pub model_id: String,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CandidateImportOutcome {
+    pub imported_keys: Vec<String>,
+    pub auto_activated_keys: Vec<String>,
+}
+
+fn is_free_flagship(model: &CatalogModel) -> bool {
+    model.tier.as_deref() == Some("flagship")
+        && model.tools != Some(false)
+        && matches!(model.cost_input, Some(value) if value == 0.0)
+        && matches!(model.cost_output, Some(value) if value == 0.0)
+}
+
+/// 批量引入候选；只处理仍处于 `candidate` 生命周期的条目。
+pub fn import_candidates(
+    targets: &[CandidateTarget],
+) -> Result<CandidateImportOutcome, String> {
+    let mut outcome = CandidateImportOutcome {
+        imported_keys: Vec::new(),
+        auto_activated_keys: Vec::new(),
+    };
+    if targets.is_empty() {
+        return Ok(outcome);
+    }
+    let _guard = catalog::lock();
+    let mut catalog = catalog::load_catalog();
+    for target in targets {
+        let Some(model) = catalog.models.iter_mut().find(|model| {
+            model.key == target.key
+                || (model.provider == target.provider && model.model_id == target.model_id)
+        }) else {
+            continue;
+        };
+        if model.key != target.key
+            || lifecycle::state_of(model) != lifecycle::CANDIDATE
+        {
+            continue;
+        }
+        if is_free_flagship(model) {
+            provider::enable_model(
+                Path::new(&target.config_path),
+                &target.provider,
+                &target.model_id,
+            )?;
+            model.disabled = false;
+            model.auto_imported = true;
+            outcome.auto_activated_keys.push(model.key.clone());
+        } else {
+            model.lifecycle = lifecycle::AVAILABLE.into();
+            model.status = "available".into();
+            model.auto_imported = false;
+        }
+        outcome.imported_keys.push(model.key.clone());
+    }
+    if !outcome.imported_keys.is_empty() {
+        catalog.updated_at = Some(now_secs());
+        catalog::save_catalog(&catalog)?;
+        let imported: std::collections::HashSet<&str> = outcome
+            .imported_keys
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let auto: std::collections::HashSet<&str> = outcome
+            .auto_activated_keys
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let mut report = crate::availability::load_report();
+        if !report.candidates.is_empty() {
+            report
+                .candidates
+                .retain(|candidate| !imported.contains(candidate.key.as_str()) || auto.contains(candidate.key.as_str()));
+            for candidate in &mut report.candidates {
+                if auto.contains(candidate.key.as_str()) {
+                    candidate.enabled = true;
+                    candidate.auto_imported = true;
+                }
+            }
+            crate::availability::save_report(&report);
+        }
+    }
+    Ok(outcome)
+}
+
+/// 标记用户已经「查看」自动激活候选；状态回到普通启用。
+pub fn review_candidate(key: &str) -> Result<bool, String> {
+    let _guard = catalog::lock();
+    let mut catalog = catalog::load_catalog();
+    let Some(model) = catalog.models.iter_mut().find(|model| model.key == key) else {
+        return Ok(false);
+    };
+    if !model.auto_imported {
+        return Ok(false);
+    }
+    model.auto_imported = false;
+    catalog.updated_at = Some(now_secs());
+    catalog::save_catalog(&catalog)?;
+    let mut report = crate::availability::load_report();
+    if let Some(candidate) = report.candidates.iter_mut().find(|item| item.key == key) {
+        if candidate.auto_imported {
+            candidate.auto_imported = false;
+            candidate.enabled = true;
+            crate::availability::save_report(&report);
+        }
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifies_free_flagship_only() {
+        let free = CatalogModel {
+            tier: Some("flagship".into()),
+            tools: Some(true),
+            cost_input: Some(0.0),
+            cost_output: Some(0.0),
+            ..Default::default()
+        };
+        assert!(is_free_flagship(&free));
+        let paid = CatalogModel {
+            cost_output: Some(1.0),
+            ..free.clone()
+        };
+        assert!(!is_free_flagship(&paid));
+        let standard = CatalogModel {
+            tier: Some("standard".into()),
+            ..free.clone()
+        };
+        assert!(!is_free_flagship(&standard));
+    }
+}

@@ -141,6 +141,7 @@ pub fn mark_available(model: &mut CatalogModel, now: u64, evidence: &str) -> boo
     model.confirmations = 0;
     model.replacement = None;
     model.evidence = Some(evidence.into());
+    model.auto_imported = false;
     if model.first_seen.is_none() {
         model.first_seen = Some(now);
     }
@@ -162,6 +163,7 @@ pub fn mark_missing(
     let prev_checked = model.last_checked;
     model.evidence = Some(evidence.into());
     model.last_checked = Some(now);
+    model.auto_imported = false;
     model.missing_since.get_or_insert(now);
     model.last_error = Some(if evidence == "endpoint" {
         "厂商 /models 未返回该模型".into()

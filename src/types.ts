@@ -141,6 +141,71 @@ export interface FreeCheckEvent {
   report: FreeModelReport | null;
 }
 
+export type RetestStatus = "usable" | "unusable" | "inconclusive";
+
+export interface ModelRetestCheck {
+  model: string;
+  upstream: string;
+  status: RetestStatus;
+  httpStatus: number | null;
+  latencyMs: number;
+  attempts: number;
+  detail: string | null;
+  listed: boolean | null;
+  origin: "enabled" | "new";
+}
+
+export interface ProviderRetestReport {
+  configPath: string;
+  providerId: string;
+  endpoint: string;
+  authSource: string;
+  checkedAt: number;
+  durationMs: number;
+  total: number;
+  usable: number;
+  unusable: number;
+  inconclusive: number;
+  skippedDisabled: number;
+  modelsOk: boolean;
+  modelsCount: number | null;
+  modelsError: string | null;
+  models: ModelRetestCheck[];
+  modelsSynced: boolean;
+  addedModels: number;
+  syncError: string | null;
+  waitedForGuard: boolean;
+}
+
+export interface RetestProgress {
+  phase: string;
+  done: number;
+  total: number;
+  lastModel: string | null;
+  lastStatus: string | null;
+}
+
+export interface ProviderRetestEvent {
+  configPath: string;
+  providerId: string;
+  phase: string;
+  done: number;
+  total: number;
+  lastModel: string | null;
+  lastStatus: string | null;
+  check: ModelRetestCheck | null;
+  finished: boolean;
+  error: string | null;
+  report: ProviderRetestReport | null;
+}
+
+export interface ProviderRetestSnapshot {
+  running: boolean;
+  jobId: string | null;
+  progress: RetestProgress | null;
+  report: ProviderRetestReport | null;
+}
+
 export interface SchemaIssue {
   path: string;
   message: string;
@@ -199,6 +264,8 @@ export interface CatalogModel {
   firstSeen?: number | null;
   /** flagship | standard | small */
   tier?: string | null;
+  /** Batch-import auto activation awaiting View. */
+  autoImported?: boolean;
 }
 
 export interface Catalog {
@@ -251,6 +318,20 @@ export interface NewCandidate {
   tools: boolean | null;
   firstSeen: number | null;
   enabled: boolean;
+  /** Batch-import auto activation pending a click on View. */
+  autoImported?: boolean;
+}
+
+export interface CandidateImportTarget {
+  configPath: string;
+  provider: string;
+  modelId: string;
+  key: string;
+}
+
+export interface CandidateImportOutcome {
+  importedKeys: string[];
+  autoActivatedKeys: string[];
 }
 
 export interface ChainIssue {

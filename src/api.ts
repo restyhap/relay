@@ -16,6 +16,8 @@ import type {
   AiFreeReport,
   AppPaths,
   Catalog,
+  CandidateImportOutcome,
+  CandidateImportTarget,
   ConfigSummary,
   ConfigImportAssessment,
   ConfigExportResult,
@@ -41,6 +43,7 @@ import type {
   FreeModelReport,
   ProbeResult,
   ProviderDraft,
+  ProviderRetestSnapshot,
   Recommendation,
   SchemaReport,
   CachedProbe,
@@ -234,6 +237,30 @@ export async function aiFreeAudit(
 export async function cancelFreeCheck(jobId: string): Promise<boolean> {
   if (!isTauri()) return false;
   return invoke<boolean>("cancel_free_check", { jobId });
+}
+
+/** 启动受保护的厂商真实可用性验证；任务在后端运行，界面可离开后恢复。 */
+export async function startProviderRetest(
+  configPath: string,
+  providerId: string,
+): Promise<string> {
+  if (!isTauri()) {
+    throw new Error("真实可用性验证仅在桌面应用中可用");
+  }
+  return invoke<string>("start_provider_retest", { configPath, providerId });
+}
+
+export async function providerRetestSnapshot(
+  configPath: string,
+  providerId: string,
+): Promise<ProviderRetestSnapshot> {
+  if (!isTauri()) {
+    return { running: false, jobId: null, progress: null, report: null };
+  }
+  return invoke<ProviderRetestSnapshot>("provider_retest_snapshot", {
+    configPath,
+    providerId,
+  });
 }
 
 export interface DraftProbe {
@@ -1111,6 +1138,42 @@ export async function disableModel(
 ): Promise<void> {
   if (!isTauri()) return;
   await invoke("disable_model", { configPath, providerId, modelId });
+}
+
+/** Delete one model entry from the config entirely. */
+export async function removeModel(
+  configPath: string,
+  providerId: string,
+  modelId: string,
+): Promise<boolean> {
+  if (!isTauri()) return false;
+  return invoke<boolean>("remove_model", { configPath, providerId, modelId });
+}
+
+/** Delete several model entries of one provider in a single config write. */
+export async function removeModels(
+  configPath: string,
+  providerId: string,
+  modelIds: string[],
+): Promise<number> {
+  if (!isTauri()) return 0;
+  return invoke<number>("remove_models", { configPath, providerId, modelIds });
+}
+
+/** Batch-import Overview candidates; free flagship candidates auto-activate. */
+export async function importCandidates(
+  targets: CandidateImportTarget[],
+): Promise<CandidateImportOutcome> {
+  if (!isTauri()) {
+    return { importedKeys: [], autoActivatedKeys: [] };
+  }
+  return invoke<CandidateImportOutcome>("import_candidates", { targets });
+}
+
+/** Clear the auto-activated pending highlight for one candidate after View. */
+export async function reviewCandidate(key: string): Promise<boolean> {
+  if (!isTauri()) return false;
+  return invoke<boolean>("review_candidate", { key });
 }
 
 export async function setModelSelection(
