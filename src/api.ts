@@ -1199,19 +1199,6 @@ export async function syncProviderCatalog(
   });
 }
 
-export async function saveModelSelection(
-  configPath: string,
-  providerId: string,
-  enabled: string[],
-): Promise<number> {
-  if (!isTauri()) return 0;
-  return invoke<number>("save_model_selection", {
-    configPath,
-    providerId,
-    enabled,
-  });
-}
-
 export async function hideUnselectedModels(
   configPath: string,
   providerId: string,

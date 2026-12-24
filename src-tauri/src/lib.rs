@@ -1041,23 +1041,6 @@ async fn hide_all_unselected_models(config_path: String) -> Result<usize, String
 }
 
 #[tauri::command]
-async fn save_model_selection(
-    app: tauri::AppHandle,
-    config_path: String,
-    provider_id: String,
-    enabled: Vec<String>,
-) -> Result<usize, String> {
-    // Make sure models absent from the config (but present in OpenCode's
-    // built-in catalog) get disabled stubs before applying the selection.
-    let _ = relay_core::modelsdev::sync_provider(Path::new(&config_path), &provider_id).await;
-    let changed = relay_core::set_model_selection(Path::new(&config_path), &provider_id, &enabled)?;
-    if let Err(err) = refresh_gateway(app).await {
-        eprintln!("relay: gateway refresh after model selection failed: {err}");
-    }
-    Ok(changed)
-}
-
-#[tauri::command]
 async fn set_model_selection(
     app: tauri::AppHandle,
     config_path: String,
@@ -1752,7 +1735,6 @@ pub fn run() {
             remove_models,
             import_candidates,
             review_candidate,
-            save_model_selection,
             sync_provider_catalog,
             hide_unselected_models,
             hide_all_unselected_models,

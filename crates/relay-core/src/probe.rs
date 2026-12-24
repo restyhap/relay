@@ -266,6 +266,137 @@ fn http_client() -> Result<reqwest::Client, reqwest::Error> {
 /// 单次同步最多翻页数，防止上游分页字段错误导致死循环。
 const MAX_MODEL_PAGES: usize = 20;
 
+/// Cloudflare Workers AI OpenAI-compatible base URL .../accounts/<id>/ai/v1
+/// does not support GET /models. Its native model catalog is /ai/models/search.
+fn cloudflare_model_search_url(base: &str) -> Option<String> {
+    let root = base.trim_end_matches('/').strip_suffix("/ai/v1")?;
+    if !root.contains("/accounts/") {
+        return None;
+    }
+    Some(format!("{root}/ai/models/search"))
+}
+
+fn extract_cloudflare_models(value: &Value) -> Vec<ModelInfo> {
+    let items = value
+        .get("result")
+        .and_then(|result| {
+            result.as_array().or_else(|| {
+                result
+                    .get("models")
+                    .and_then(Value::as_array)
+            })
+        })
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for item in items {
+        let Some(id) = item
+            .get("name")
+            .and_then(Value::as_str)
+            .or_else(|| item.get("id").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        out.push(ModelInfo {
+            id: id.to_string(),
+            name: item
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string),
+            tools: item
+                .get("task")
+                .and_then(|task| task.get("name").or_else(|| task.get("id")))
+                .and_then(Value::as_str)
+                .map(|task| {
+                    let lower = task.to_lowercase();
+                    lower.contains("text generation") || lower.contains("chat")
+                }),
+            ..Default::default()
+        });
+    }
+    out
+}
+
+async fn fetch_cloudflare_models(
+    client: &reqwest::Client,
+    search_url: &str,
+    auth_style: &str,
+    key: Option<&str>,
+) -> Result<Vec<ModelInfo>, String> {
+    let mut all: Vec<ModelInfo> = Vec::new();
+    let mut page = 1usize;
+    loop {
+        if page > MAX_MODEL_PAGES * 5 {
+            return Err("Cloudflare 模型目录超过页数上限，已停止读取".into());
+        }
+        let endpoint = with_query(
+            search_url,
+            &[("page", &page.to_string()), ("per_page", "100")],
+        );
+        let request = apply_auth(client.get(&endpoint), auth_style, key);
+        let request = with_session(request, &endpoint, None);
+        let response = request
+            .send()
+            .await
+            .map_err(|err| format!("请求失败：{err}"))?;
+        let status = response.status();
+        let body = read_body(response).await;
+        let parsed: Option<Value> = if body.truncated {
+            None
+        } else {
+            serde_json::from_str(&body.text).ok()
+        };
+        if body.truncated {
+            return Err(response_too_large());
+        }
+        let success = parsed
+            .as_ref()
+            .and_then(|value| value.get("success"))
+            .and_then(Value::as_bool);
+        if !status.is_success() || success == Some(false) {
+            let message = parsed
+                .as_ref()
+                .and_then(|value| value.get("errors"))
+                .map(|errors| errors.to_string())
+                .unwrap_or_else(|| error_text(parsed.as_ref(), &body.text));
+            return Err(redact(&message, key));
+        }
+        let Some(value) = parsed.as_ref() else {
+            return Err(format!(
+                "Cloudflare 模型目录响应不是有效 JSON（HTTP {status}）"
+            ));
+        };
+        let page_models = extract_cloudflare_models(value);
+        if page == 1 && page_models.is_empty() {
+            return Err(describe_empty_models(Some(value), &body));
+        }
+        let count = page_models.len();
+        all.extend(page_models);
+        let info = value.get("result_info");
+        let total = info
+            .and_then(|info| info.get("total_count"))
+            .and_then(Value::as_u64);
+        let per_page = info
+            .and_then(|info| info.get("per_page"))
+            .and_then(Value::as_u64)
+            .unwrap_or(100);
+        if count == 0
+            || total.is_some_and(|total| all.len() as u64 >= total)
+            || (total.is_none() && count < per_page as usize)
+        {
+            break;
+        }
+        page += 1;
+    }
+    all.sort_by(|a, b| a.id.cmp(&b.id));
+    all.dedup_by(|a, b| a.id == b.id);
+    Ok(all)
+}
+
 /// Fetch model ids without building a full probe report (used by catalog sync).
 ///
 /// 支持三种分页：Google `nextPageToken`、通用 `next_page_token`、Anthropic
@@ -280,6 +411,9 @@ pub async fn fetch_models(
     let base = normalize_base_url(base_url);
     if base.is_empty() {
         return Err("Base URL 为空".into());
+    }
+    if let Some(search_url) = cloudflare_model_search_url(&base) {
+        return fetch_cloudflare_models(&client, &search_url, auth_style, key).await;
     }
     let mut next_url = Some(format!("{base}/models"));
     let mut all: Vec<ModelInfo> = Vec::new();
@@ -1354,10 +1488,23 @@ fn probe_body_for(auth_style: &str, kind: ProbeKind, model: &str) -> Value {
             "n": 1,
             "size": "1024x1024"
         }),
-        (_, ProbeKind::Video) => json!({
-            "model": model,
-            "prompt": "A short clip of a white square on a plain background"
-        }),
+        (_, ProbeKind::Video) => {
+            let mut body = json!({
+                "model": model,
+                "prompt": "A short clip of a white square on a plain background"
+            });
+            // Agnes Video API requires mode; common optional fields keep the
+            // tiny probe valid across agnes-video-2.5 / 3.0 variants.
+            if model.to_lowercase().contains("agnes-video") {
+                if let Some(object) = body.as_object_mut() {
+                    object.insert("mode".into(), json!("text"));
+                    object.insert("seconds".into(), json!("5"));
+                    object.insert("size".into(), json!("720P"));
+                    object.insert("aspect_ratio".into(), json!("16:9"));
+                }
+            }
+            body
+        }
         _ => json!({
             "model": model,
             "messages": [{ "role": "user", "content": prompt }],
@@ -1399,7 +1546,10 @@ fn extract_generation_endpoint_hint(body: &str, current_kind: ProbeKind) -> Opti
         }
     }
     hints.into_iter().find(|hint| {
-        hint.contains("video") || hint.contains("image") || hint.contains("generations")
+        hint.contains("video")
+            || hint.contains("image")
+            || hint.contains("generations")
+            || hint.contains("systemone")
     })
 }
 
@@ -2605,6 +2755,34 @@ mod tests {
             resolve_endpoint_from_hint("https://api.agnes-ai.cn/v1", "/v1/videos/generations"),
             "https://api.agnes-ai.cn/v1/videos/generations"
         );
+        let video_body = probe_body_for("openai", ProbeKind::Video, "agnes-video-2.5");
+        assert_eq!(video_body.get("mode").and_then(Value::as_str), Some("text"));
+        assert_eq!(video_body.get("seconds").and_then(Value::as_str), Some("5"));
+        let sys_hint = extract_generation_endpoint_hint(
+            "模型 agnes-sys1-1.0 是 System One 模型，请使用 /v1/systemone",
+            ProbeKind::Chat,
+        );
+        assert_eq!(sys_hint.as_deref(), Some("/v1/systemone"));
+    }
+
+    #[test]
+    fn cloudflare_models_use_native_search_shape() {
+        let base = "https://api.cloudflare.com/client/v4/accounts/acct/ai/v1";
+        assert_eq!(
+            cloudflare_model_search_url(base).as_deref(),
+            Some("https://api.cloudflare.com/client/v4/accounts/acct/ai/models/search")
+        );
+        let value = json!({
+            "success": true,
+            "result": [
+                {"name": "@cf/meta/llama-3.1-8b-instruct", "description": "Llama", "task": {"name": "Text Generation"}},
+                {"name": "@cf/black-forest-labs/flux-1-schnell", "description": "Flux", "task": {"name": "Text-to-Image"}}
+            ]
+        });
+        let models = extract_cloudflare_models(&value);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "@cf/meta/llama-3.1-8b-instruct");
+        assert_eq!(models[0].tools, Some(true));
     }
 
     #[test]

@@ -2219,7 +2219,7 @@ mod tests {
         let file = build_temp(
             r#"{ "providers": { "acme": { "name": "Acme", "models": {
                 "free": { "name": "Free", "cost": { "input": 0, "output": 0 } },
-                "paid": { "name": "Paid", "cost": { "input": 1, "output": 2 } }
+                "paid": { "name": "Paid", "cost": { "input": 1, "output": 2 }, "__relay": { "billing": "paid", "newModel": true } }
             } } } }"#,
         );
         let hidden = set_model_selection(file.path(), "acme", &["paid".into()]).unwrap();
@@ -2233,6 +2233,11 @@ mod tests {
         assert_eq!(
             value.pointer("/providers/acme/models/paid/disabled"),
             Some(&Value::Bool(false))
+        );
+        assert_eq!(
+            value.pointer("/providers/acme/models/paid/__relay/billing"),
+            Some(&Value::String("paid".into())),
+            "保存选择必须保留配置元数据"
         );
     }
 

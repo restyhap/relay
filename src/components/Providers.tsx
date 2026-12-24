@@ -19,7 +19,7 @@ import {
   removeProvider,
   reorderModels,
   reorderProviders,
-  saveModelSelection,
+  setModelSelection,
   saveProviderSecret,
   startProviderRetest,
   syncProviderCatalog,
@@ -678,11 +678,8 @@ function ProviderCard({
     setActionError(null);
     try {
       const applied = new Set(selected);
-      await withTimeout(
-        saveModelSelection(configPath, provider.id, Array.from(applied)),
-        15_000,
-        t("probe.timeout"),
-      );
+      // 保存选择只写本地配置；网络型模型目录同步不属于此操作。
+      await setModelSelection(configPath, provider.id, Array.from(applied));
       // Disable the button immediately; the rescan confirms the same set.
       setSavedSelection(applied);
       onApplied();
