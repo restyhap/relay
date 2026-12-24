@@ -222,7 +222,11 @@ export function ModelTable({
           {model.relay?.newModel || model.relay?.autoImported ? (
             <Badge tone="accent">{t("retest.newModel")}</Badge>
           ) : null}
-          {isFree(model) ? <Badge tone="ok">{t("table.free")}</Badge> : null}
+          {isFree(model) ? (
+            <Badge tone="ok">{t("table.free")}</Badge>
+          ) : model.relay?.billing === "paid" ? (
+            <Badge tone="warn">{t("table.paid")}</Badge>
+          ) : null}
         </div>
       );
     },

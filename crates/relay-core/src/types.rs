@@ -168,6 +168,8 @@ pub struct ModelRelayMeta {
     pub auto_imported: bool,
     /// Newly discovered model in the latest `/models` check.
     pub new_model: bool,
+    /// Billing annotation from shared classifier or quota errors: free | paid.
+    pub billing: Option<String>,
     /// Latest real-use verification result for this model.
     pub retest: Option<ModelRelayRetest>,
 }

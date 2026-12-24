@@ -8,8 +8,8 @@
 //! 同时统计新增、保留、下架与恢复数量，保存任务报告供界面读取。
 
 use crate::probe::{
-    classify_model_billing, config_models_with_state, fetch_models, probe_model_use_once,
-    provider_endpoint, ModelBilling, UseOutcome,
+    classify_model_billing, config_models_with_state, fetch_models, is_billing_quota_error,
+    probe_model_use_once, provider_endpoint, ModelBilling, UseOutcome,
 };
 use crate::probe_guard;
 use crate::provider::{
@@ -363,15 +363,24 @@ pub async fn run_provider_retest(
         let delisted_before = delisted_model_keys(config_path, provider_id).unwrap_or_default();
         let after = config_models_with_state(config_path, provider_id).unwrap_or_default();
 
-        // 共享收费判定函数：/models 明确零价格即免费，统一写回配置。
+        // 共享收费判定函数：/models 明确零价格即免费，正价即收费，统一写回配置。
         let mut free_keys: Vec<String> = Vec::new();
+        let mut billing_labels: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
         for (key, upstream, _disabled) in &after {
             if !listed_in_upstream(provider_id, key, upstream, &upstream_ids) {
                 continue;
             }
             if let Some(info) = matching_info(provider_id, &fetched_models, key, upstream) {
-                if classify_model_billing(info) == ModelBilling::Free {
-                    free_keys.push(key.clone());
+                match classify_model_billing(info) {
+                    ModelBilling::Free => {
+                        free_keys.push(key.clone());
+                        billing_labels.insert(key.clone(), "free".into());
+                    }
+                    ModelBilling::Paid => {
+                        billing_labels.insert(key.clone(), "paid".into());
+                    }
+                    ModelBilling::Unknown => {}
                 }
             }
         }
@@ -427,6 +436,10 @@ pub async fn run_provider_retest(
                             "unusable" => report.unusable += 1,
                             _ => report.inconclusive += 1,
                         }
+                        // 无额度/计费拒绝：不是模型失效，标注为收费模型。
+                        if is_billing_quota_error(check.http_status, check.detail.as_deref()) {
+                            billing_labels.insert(key.clone(), "paid".into());
+                        }
                         // 进入真实调用时再次调用同一收费判定函数并补标免费。
                         if let Some(info) = matching_info(provider_id, &fetched_models, key, upstream) {
                             if classify_model_billing(info) == ModelBilling::Free
@@ -434,6 +447,7 @@ pub async fn run_provider_retest(
                             {
                                 let _ = mark_verified_free(config_path, provider_id, std::slice::from_ref(key));
                                 report.free_models.push(key.clone());
+                                billing_labels.insert(key.clone(), "free".into());
                             }
                         }
                         retest_by_key.insert(key.clone(), check);
@@ -469,6 +483,7 @@ pub async fn run_provider_retest(
                 delisted: Some(!present),
                 auto_imported: None,
                 new_model: Some(is_new),
+                billing: billing_labels.get(key).cloned(),
                 retest: retest_by_key.get(key).cloned(),
             });
         }

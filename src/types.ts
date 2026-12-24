@@ -48,6 +48,7 @@ export interface ModelRelayMeta {
   delisted?: boolean;
   autoImported?: boolean;
   newModel?: boolean;
+  billing?: "free" | "paid" | string;
   retest?: ModelRelayRetest | null;
 }
 

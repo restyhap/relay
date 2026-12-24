@@ -1072,7 +1072,6 @@ fn retest_transient_text(lower: &str) -> bool {
     [
         "rate limit",
         "too many requests",
-        "quota",
         "capacity",
         "temporarily",
         "temporary",
@@ -1081,10 +1080,46 @@ fn retest_transient_text(lower: &str) -> bool {
         "try again",
         "timeout",
         "timed out",
-        "usage limit",
     ]
     .iter()
     .any(|needle| lower.contains(needle))
+}
+
+fn billing_quota_text(lower: &str) -> bool {
+    [
+        "quota",
+        "insufficient",
+        "credit",
+        "balance",
+        "billing",
+        "payment",
+        "subscription",
+        "upgrade",
+        "limit exceeded",
+        "额度",
+        "余额",
+        "欠费",
+        "充值",
+        "套餐",
+        "订阅",
+        "升级",
+        "付费",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// 400/402/403 的额度/计费拒绝：模型并非失效，应标注为收费模型。
+pub(crate) fn is_billing_quota_error(status: Option<u16>, detail: Option<&str>) -> bool {
+    if status == Some(402) {
+        return true;
+    }
+    if !matches!(status, Some(400 | 403)) {
+        return false;
+    }
+    detail
+        .map(|text| billing_quota_text(&text.to_lowercase()))
+        .unwrap_or(false)
 }
 
 fn retest_model_missing_text(lower: &str) -> bool {
@@ -1116,15 +1151,13 @@ fn classify_retest_error(status: u16, message: &str) -> UseOutcome {
     let lower = message.to_lowercase();
     let transient = retest_transient_text(&lower);
     let missing = retest_model_missing_text(&lower);
+    let billing_quota = billing_quota_text(&lower);
+    if matches!(status, 400 | 402 | 403) && (billing_quota || status == 402) {
+        return UseOutcome::Inconclusive;
+    }
     match status {
         401 => UseOutcome::Unusable,
-        402 => {
-            if transient {
-                UseOutcome::Retryable
-            } else {
-                UseOutcome::Unusable
-            }
-        }
+        402 => UseOutcome::Inconclusive,
         403 => {
             if transient {
                 UseOutcome::Retryable
@@ -1241,7 +1274,187 @@ pub(crate) fn classify_chat_attempt(
     (classify_retest_error(status, &message), Some(message))
 }
 
-/// 向单个模型发送一次极小的真实对话请求，不经过本地网关。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProbeKind {
+    Chat,
+    Image,
+    Video,
+}
+
+/// 不同模型场景选择不同请求线路：聊天、图片生成、视频生成。
+fn infer_probe_kind(auth_style: &str, upstream: &str) -> ProbeKind {
+    if auth_style == "anthropic" || auth_style == "google" {
+        return ProbeKind::Chat;
+    }
+    let id = upstream.to_lowercase();
+    if [
+        "video",
+        "veo",
+        "sora",
+        "kling",
+        "hailuo",
+        "seedance",
+        "runway",
+        "pixverse",
+        "luma",
+        "wan2",
+    ]
+    .iter()
+    .any(|marker| id.contains(marker))
+    {
+        return ProbeKind::Video;
+    }
+    if [
+        "image",
+        "imagen",
+        "dall-e",
+        "gpt-image",
+        "flux",
+        "midjourney",
+        "seedream",
+        "stable-diffusion",
+        "sdxl",
+        "kolors",
+        "recraft",
+        "ideogram",
+    ]
+    .iter()
+    .any(|marker| id.contains(marker))
+    {
+        return ProbeKind::Image;
+    }
+    ProbeKind::Chat
+}
+
+fn probe_endpoint_for(base: &str, auth_style: &str, kind: ProbeKind, model: &str) -> String {
+    match (auth_style, kind) {
+        ("anthropic", _) => format!("{base}/messages"),
+        ("google", _) => format!("{base}/models/{model}:generateContent"),
+        (_, ProbeKind::Image) => format!("{base}/images/generations"),
+        (_, ProbeKind::Video) => format!("{base}/videos"),
+        _ => format!("{base}/chat/completions"),
+    }
+}
+
+fn probe_body_for(auth_style: &str, kind: ProbeKind, model: &str) -> Value {
+    let prompt = "Reply with exactly: OK";
+    match (auth_style, kind) {
+        ("anthropic", _) => json!({
+            "model": model,
+            "max_tokens": 16,
+            "messages": [{ "role": "user", "content": prompt }]
+        }),
+        ("google", _) => json!({
+            "contents": [{ "parts": [{ "text": prompt }] }],
+            "generationConfig": { "maxOutputTokens": 16 }
+        }),
+        (_, ProbeKind::Image) => json!({
+            "model": model,
+            "prompt": "A small white square on a plain background",
+            "n": 1,
+            "size": "1024x1024"
+        }),
+        (_, ProbeKind::Video) => json!({
+            "model": model,
+            "prompt": "A short clip of a white square on a plain background"
+        }),
+        _ => json!({
+            "model": model,
+            "messages": [{ "role": "user", "content": prompt }],
+            "max_tokens": 16,
+            "stream": false
+        }),
+    }
+}
+
+fn extract_generation_endpoint_hint(body: &str, current_kind: ProbeKind) -> Option<String> {
+    let mut hints: Vec<String> = Vec::new();
+    let bytes = body.as_bytes();
+    let mut from = 0usize;
+    while let Some(rel) = body[from..].find("/v1/") {
+        let start = from + rel;
+        let mut end = start;
+        while end < bytes.len() {
+            let ch = bytes[end] as char;
+            if ch.is_ascii_alphanumeric() || matches!(ch, '/' | '_' | '-' | '.') {
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        let hint = body[start..end].trim_end_matches(['.', ',']).to_string();
+        if !hint.is_empty() && !hints.contains(&hint) {
+            hints.push(hint);
+        }
+        from = end.max(from + 4);
+    }
+    let want = match current_kind {
+        ProbeKind::Video => Some("video"),
+        ProbeKind::Image => Some("image"),
+        ProbeKind::Chat => None,
+    };
+    if let Some(marker) = want {
+        if let Some(hit) = hints.iter().find(|hint| hint.contains(marker)) {
+            return Some(hit.clone());
+        }
+    }
+    hints.into_iter().find(|hint| {
+        hint.contains("video") || hint.contains("image") || hint.contains("generations")
+    })
+}
+
+fn resolve_endpoint_from_hint(base: &str, hint: &str) -> String {
+    if hint.starts_with("http://") || hint.starts_with("https://") {
+        return hint.to_string();
+    }
+    let base = base.trim_end_matches('/');
+    if let Some(root) = base.strip_suffix("/v1") {
+        if hint.starts_with("/v1/") {
+            return format!("{root}{hint}");
+        }
+    }
+    if hint.starts_with('/') {
+        format!("{base}{hint}")
+    } else {
+        format!("{base}/{hint}")
+    }
+}
+
+fn kind_from_hint(hint: &str, fallback: ProbeKind) -> ProbeKind {
+    let lower = hint.to_lowercase();
+    if lower.contains("video") {
+        ProbeKind::Video
+    } else if lower.contains("image") {
+        ProbeKind::Image
+    } else {
+        fallback
+    }
+}
+
+fn classify_generation_attempt(
+    kind: ProbeKind,
+    status: u16,
+    body: &str,
+    secret: Option<&str>,
+) -> (UseOutcome, Option<String>) {
+    if (200..300).contains(&status) {
+        let parsed = serde_json::from_str::<Value>(body).ok();
+        let has_error = parsed.as_ref().is_some_and(|value| {
+            value.get("error").is_some_and(|error| {
+                !error.is_null() && error.as_str().map_or(true, |text| !text.trim().is_empty())
+            })
+        });
+        if has_error {
+            return classify_chat_attempt("openai", status, body, secret);
+        }
+        let _ = kind;
+        return (UseOutcome::Usable, None);
+    }
+    classify_chat_attempt("openai", status, body, secret)
+}
+
+/// 向单个模型发送一次极小的真实请求；图片/视频模型自动切换专用端点，
+/// 并在 400/404/405 响应含 `/v1/...` 提示时按提示端点修正后重试一次。
 pub(crate) async fn probe_model_use_once(
     client: &reqwest::Client,
     base: &str,
@@ -1251,61 +1464,58 @@ pub(crate) async fn probe_model_use_once(
 ) -> UseAttempt {
     let key = key.filter(|value| !value.is_empty());
     let model = normalize_model(auth_style, upstream);
-    let prompt = "Reply with exactly: OK";
-    let (endpoint, body) = match auth_style {
-        "anthropic" => (
-            format!("{base}/messages"),
-            json!({
-                "model": model,
-                "max_tokens": 16,
-                "messages": [{ "role": "user", "content": prompt }]
-            }),
-        ),
-        "google" => (
-            format!("{base}/models/{model}:generateContent"),
-            json!({
-                "contents": [{ "parts": [{ "text": prompt }] }],
-                "generationConfig": { "maxOutputTokens": 16 }
-            }),
-        ),
-        _ => (
-            format!("{base}/chat/completions"),
-            json!({
-                "model": model,
-                "messages": [{ "role": "user", "content": prompt }],
-                "max_tokens": 16,
-                "stream": false
-            }),
-        ),
-    };
-    let mut request = client.post(&endpoint).json(&body);
-    request = apply_auth(request, auth_style, key);
-    request = with_session(request, &endpoint, None);
-    let response = match request.send().await {
-        Ok(response) => response,
-        Err(err) => {
+    let mut kind = infer_probe_kind(auth_style, upstream);
+    let mut endpoint = probe_endpoint_for(base, auth_style, kind, &model);
+    for pass in 0..2 {
+        let body = probe_body_for(auth_style, kind, &model);
+        let mut request = client.post(&endpoint).json(&body);
+        request = apply_auth(request, auth_style, key);
+        request = with_session(request, &endpoint, None);
+        let response = match request.send().await {
+            Ok(response) => response,
+            Err(err) => {
+                return UseAttempt {
+                    outcome: UseOutcome::Retryable,
+                    http_status: None,
+                    detail: Some(redact(&format!("请求失败：{err}"), key)),
+                }
+            }
+        };
+        let status = response.status().as_u16();
+        let response_body = read_body(response).await;
+        if response_body.truncated {
             return UseAttempt {
                 outcome: UseOutcome::Retryable,
-                http_status: None,
-                detail: Some(redact(&format!("请求失败：{err}"), key)),
+                http_status: Some(status),
+                detail: Some("响应体过大，未读取完整内容".into()),
+            };
+        }
+        let (outcome, detail) = match kind {
+            ProbeKind::Chat => {
+                classify_chat_attempt(auth_style, status, &response_body.text, key)
+            }
+            _ => classify_generation_attempt(kind, status, &response_body.text, key),
+        };
+        if pass == 0 && matches!(status, 400 | 404 | 405) {
+            if let Some(hint) = extract_generation_endpoint_hint(&response_body.text, kind) {
+                let next_endpoint = resolve_endpoint_from_hint(base, &hint);
+                if next_endpoint != endpoint {
+                    kind = kind_from_hint(&hint, kind);
+                    endpoint = next_endpoint;
+                    continue;
+                }
             }
         }
-    };
-    let status = response.status().as_u16();
-    let response_body = read_body(response).await;
-    if response_body.truncated {
         return UseAttempt {
-            outcome: UseOutcome::Retryable,
+            outcome,
             http_status: Some(status),
-            detail: Some("响应体过大，未读取完整内容".into()),
+            detail,
         };
     }
-    let (outcome, detail) =
-        classify_chat_attempt(auth_style, status, &response_body.text, key);
     UseAttempt {
-        outcome,
-        http_status: Some(status),
-        detail,
+        outcome: UseOutcome::Inconclusive,
+        http_status: None,
+        detail: Some("端点修正重试失败".into()),
     }
 }
 
@@ -2379,5 +2589,35 @@ mod tests {
         assert_eq!(classify_model_billing(&paid[0]), ModelBilling::Paid);
         let unknown = extract_model_infos("openai", &json!({"data":[{"id":"unknown"}]}));
         assert_eq!(classify_model_billing(&unknown[0]), ModelBilling::Unknown);
+    }
+
+    #[test]
+    fn routes_image_video_endpoints_and_detects_hints() {
+        assert_eq!(infer_probe_kind("openai", "agnes-image-2.5-flash"), ProbeKind::Image);
+        assert_eq!(infer_probe_kind("openai", "agnes-video-3.0-preview"), ProbeKind::Video);
+        assert_eq!(infer_probe_kind("openai", "agnes-2.5-flash"), ProbeKind::Chat);
+        let hint = extract_generation_endpoint_hint(
+            "400: 请使用 /v1/videos/generations 或 /v1/images/generations",
+            ProbeKind::Video,
+        );
+        assert_eq!(hint.as_deref(), Some("/v1/videos/generations"));
+        assert_eq!(
+            resolve_endpoint_from_hint("https://api.agnes-ai.cn/v1", "/v1/videos/generations"),
+            "https://api.agnes-ai.cn/v1/videos/generations"
+        );
+    }
+
+    #[test]
+    fn quota_errors_mark_paid_not_unusable() {
+        let detail = "403 insufficient quota, 请充值额度";
+        assert!(is_billing_quota_error(Some(403), Some(detail)));
+        assert_eq!(
+            classify_chat_attempt("openai", 403, r#"{"error":{"message":"insufficient quota"}}"#, None).0,
+            UseOutcome::Inconclusive
+        );
+        assert_eq!(
+            classify_chat_attempt("openai", 403, r#"{"error":{"message":"forbidden by policy"}}"#, None).0,
+            UseOutcome::Unusable
+        );
     }
 }

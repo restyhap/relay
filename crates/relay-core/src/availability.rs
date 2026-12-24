@@ -507,6 +507,7 @@ async fn check_filtered(
                                     delisted: Some(false),
                                     auto_imported: None,
                             new_model: None,
+                                    billing: None,
                                     retest: None,
                                 });
                             continue;
@@ -529,6 +530,7 @@ async fn check_filtered(
                                     delisted: Some(true),
                                     auto_imported: None,
                             new_model: None,
+                                    billing: None,
                                     retest: None,
                                 });
                         }

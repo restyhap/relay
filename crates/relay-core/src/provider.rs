@@ -1276,6 +1276,7 @@ pub struct ModelRelayUpdate {
     pub delisted: Option<bool>,
     pub auto_imported: Option<bool>,
     pub new_model: Option<bool>,
+    pub billing: Option<String>,
     pub retest: Option<ModelRelayRetest>,
 }
 
@@ -1338,6 +1339,9 @@ pub fn update_model_relay_meta(
                 } else {
                     relay.remove("newModel");
                 }
+            }
+            if let Some(billing) = &update.billing {
+                relay.insert("billing".into(), Value::String(billing.clone()));
             }
             if let Some(retest) = &update.retest {
                 let value = serde_json::to_value(retest)

@@ -93,6 +93,7 @@ pub fn import_candidates(
                     delisted: None,
                     auto_imported: Some(true),
                             new_model: None,
+                    billing: None,
                     retest: None,
                 }],
             )?;
@@ -158,6 +159,7 @@ pub fn review_candidate(config_path: &Path, key: &str) -> Result<bool, String> {
             delisted: None,
             auto_imported: Some(false),
                             new_model: None,
+            billing: None,
             retest: None,
         }],
     )?;
