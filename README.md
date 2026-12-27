@@ -32,6 +32,18 @@ bun run build          # tsc + vite build
 cargo test -p relay-core
 ```
 
+## 安装包
+
+每个版本的 GitHub / Gitee Release 同时提供以下安装包，另附 `SHA256SUMS.txt`：
+
+| 平台 | 架构 | 安装包 |
+|---|---|---|
+| macOS | Apple Silicon / Intel | `Relay_<版本>_aarch64.dmg`、`Relay_<版本>_x64.dmg` |
+| Windows | x64 | `Relay_<版本>_x64-setup.exe`、`Relay_<版本>_x64_en-US.msi` |
+| Linux | x64 | `Relay_<版本>_amd64.deb`、`Relay_<版本>_amd64.AppImage` |
+
+多平台构建由 `.github/workflows/build-installers.yml` 在对应原生 runner 上完成；推送 `v*` tag 后自动构建并发布到 GitHub 与 Gitee。
+
 ## 版本记录
 
 - **0.2.0（2026-12-21）**：模型生命周期与下架确认、运行时 404 不重试并降级到链路下一步、新模型自动发现与候选池。
@@ -40,7 +52,7 @@ cargo test -p relay-core
 - **0.2.3（2026-12-23）**：模型检测在 `/models` 刷新后恢复真实连通性/可用性验证并写回配置；新增统一收费判定函数 `classify_model_billing` 归一不同厂商价格方言，模型检测过程自动标注免费模型；删除独立免费检测按钮、后台任务与旧 `free_check` 模块。
 - **0.2.4（2026-12-24）**：模型探测按模型类型自动切换 chat / 图片 / 视频端点，并在 400/404/405 响应含 `/v1/...` 端点提示时修正地址重试一次；新增额度/计费错误识别，400/402/403 无额度标记为收费模型并保持未判定；配置写入 `__relay.billing`（free/paid）并在表格显示收费徽章。
 - **0.2.5（2026-12-24）**：Agnes 视频探测补齐 `mode=text` 等必填参数并支持 `/v1/systemone` 提示修正；保存选择改为纯本地配置写入（移除联网目录同步、超时包装与重复命令）；Cloudflare Workers AI 模型列表改走原生 `/ai/models/search` 分页接口，修复 `/ai/v1/models` 不支持 GET 的问题。
-- **0.2.6（2026-12-25）**：Nous Portal 的 API Key 聊天请求自动补齐 `tags`（含 `user=relay`），覆盖模型检测、网关转发、测速、审计、评测等出站请求，修复模型检测返回 `400 missing tags` 只能「未判定」的问题；首页/配置诊断按最新证据显示——晚于历史失败且通过的模型检测会把问题标为已恢复，未解决项按最后一次失败原因归类，不再被旧 403 历史误报成「无权限」。
+- **0.2.6（2026-12-25）**：Nous Portal 的 API Key 聊天请求自动补齐 `tags`（含 `user=relay`），覆盖模型检测、网关转发、测速、审计、评测等出站请求，修复模型检测返回 `400 missing tags` 只能「未判定」的问题；首页/配置诊断按最新证据显示——晚于历史失败且通过的模型检测会把问题标为已恢复，未解决项按最后一次失败原因归类，不再被旧 403 历史误报成「无权限」；提供 macOS ARM64/Intel、Windows x64（NSIS/MSI）、Linux x64（deb/AppImage）多平台安装包。
 
 ## 进度
 
