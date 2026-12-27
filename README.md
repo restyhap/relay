@@ -42,7 +42,7 @@ cargo test -p relay-core
 | Windows | x64 | `Relay_<版本>_x64-setup.exe`、`Relay_<版本>_x64_en-US.msi` |
 | Linux | x64 | `Relay_<版本>_amd64.deb`、`Relay_<版本>_amd64.AppImage` |
 
-多平台构建由 `.github/workflows/build-installers.yml` 在对应原生 runner 上完成；推送 `v*` tag 后自动构建并发布到 GitHub 与 Gitee。
+多平台构建由 `.github/workflows/build-installers.yml` 在对应原生 runner 上完成；推送 `v*` tag 后自动构建并发布到 GitHub，Gitee 附件由本机执行 `scripts/mirror_gitee_release.py --tag v<版本>` 从 GitHub 回读校验后同步上传（避开 GitHub runner 到 Gitee 的写超时）。
 
 ## 版本记录
 
