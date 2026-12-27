@@ -22,23 +22,27 @@ jobs:
       matrix:
         include:
           - id: macos-arm64
-            os: macos-15
+            os: macos-15-intel
+            rust_target: aarch64-apple-darwin
             bundles: dmg
             artifact_path: |
-              target/release/bundle/dmg/*.dmg
+              target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
           - id: macos-x64
             os: macos-15-intel
+            rust_target: ""
             bundles: dmg
             artifact_path: |
               target/release/bundle/dmg/*.dmg
           - id: windows-x64
             os: windows-latest
+            rust_target: ""
             bundles: nsis,msi
             artifact_path: |
               target/release/bundle/nsis/*.exe
               target/release/bundle/msi/*.msi
           - id: linux-x64
             os: ubuntu-22.04
+            rust_target: ""
             bundles: deb,appimage
             artifact_path: |
               target/release/bundle/deb/*.deb
@@ -69,6 +73,11 @@ jobs:
         with:
           toolchain: 1.99.0
 
+      - name: Add Rust target
+        if: matrix.rust_target != ''
+        shell: bash
+        run: rustup target add "${{ matrix.rust_target }}"
+
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
@@ -86,18 +95,24 @@ jobs:
 
       - name: Build installers
         shell: bash
-        run: bun run tauri build --bundles "${{ matrix.bundles }}" --ci
+        run: |
+          set -euo pipefail
+          args=(--bundles "${{ matrix.bundles }}" --ci)
+          if [ -n "${{ matrix.rust_target }}" ]; then
+            args+=(--target "${{ matrix.rust_target }}")
+          fi
+          bun run tauri build "${args[@]}"
 
       - name: Verify macOS DMG
         if: startsWith(matrix.os, 'macos')
         shell: bash
         run: |
           set -euo pipefail
-          for dmg in target/release/bundle/dmg/*.dmg; do
+          while IFS= read -r -d '' dmg; do
             ls -lh "$dmg"
             shasum -a 256 "$dmg"
             hdiutil verify "$dmg"
-          done
+          done < <(find target -path '*/release/bundle/dmg/*.dmg' -type f -print0)
 
       - name: Verify Windows installers
         if: matrix.id == 'windows-x64'
