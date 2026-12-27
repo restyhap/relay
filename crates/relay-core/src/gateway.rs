@@ -1,4 +1,4 @@
-use crate::agent_http::with_session;
+use crate::agent_http::{apply_nous_request_tags, with_session};
 use crate::chains::Chain;
 use crate::lifecycle;
 use crate::probe::provider_endpoint;
@@ -464,7 +464,7 @@ fn record_committed_step(
 async fn handle_chat(
     State(shared): State<Arc<Shared>>,
     headers: HeaderMap,
-    Json(mut body): Json<Value>,
+    Json(body): Json<Value>,
 ) -> Response {
     if !authorized(&shared, &headers) {
         return unauthorized();
@@ -521,11 +521,13 @@ async fn handle_chat(
             continue;
         }
 
-        body["model"] = Value::String(upstream.clone());
         let url = format!(
             "{}/chat/completions",
             provider.base_url.trim_end_matches('/')
         );
+        let mut outbound = body.clone();
+        outbound["model"] = Value::String(upstream.clone());
+        apply_nous_request_tags(&url, &mut outbound);
         // Re-resolve the credential for every step so a newly saved key works
         // immediately (the gateway no longer needs a restart for key changes).
         let live_key = resolve_for_provider(&provider.config_path, provider_id)
@@ -540,7 +542,7 @@ async fn handle_chat(
                 .client
                 .post(&url)
                 .header(header::CONTENT_TYPE, "application/json")
-                .json(&body);
+                .json(&outbound);
             if let Some(key) = &live_key {
                 request = request.bearer_auth(key);
             }

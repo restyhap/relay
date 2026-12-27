@@ -11,7 +11,7 @@
 //! - `server`        — 5xx from the upstream (transient)
 //! - `network`       — timeout / connection error (transient)
 
-use crate::agent_http::{user_agent, with_session};
+use crate::agent_http::{apply_nous_request_tags, user_agent, with_session};
 use crate::secrets::resolve_for_provider;
 use jsonc_parser::parse_to_serde_value;
 use serde::Serialize;
@@ -272,12 +272,13 @@ async fn probe_one(
     target: &Target,
 ) -> (&'static str, Option<reqwest::StatusCode>, Option<String>) {
     let endpoint = format!("{}/chat/completions", target.base_url);
-    let body = json!({
+    let mut body = json!({
         "model": target.model,
         "messages": [{ "role": "user", "content": "ping" }],
         "max_tokens": 16,
         "stream": false,
     });
+    apply_nous_request_tags(&endpoint, &mut body);
     let mut request = client.post(&endpoint).json(&body);
     request = match target.auth_style.as_str() {
         "anthropic" => {

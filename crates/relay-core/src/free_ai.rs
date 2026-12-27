@@ -6,6 +6,7 @@
 //! page and its own knowledge. Free verdicts are written as `cost 0` so the UI
 //! can badge them; paid/unknown are reported only.
 
+use crate::agent_http::apply_nous_request_tags;
 use crate::provider::mark_verified_free;
 use jsonc_parser::parse_to_serde_value;
 use serde::Serialize;
@@ -272,13 +273,14 @@ pub async fn ai_classify_free(
 
     let prompt = build_prompt(&info, page.as_deref());
     let endpoint = format!("{}/chat/completions", judge_base.trim_end_matches('/'));
-    let body = json!({
+    let mut body = json!({
         "model": judge_model,
         "stream": false,
         "temperature": 0,
         "max_tokens": 900,
         "messages": [{ "role": "user", "content": prompt }],
     });
+    apply_nous_request_tags(&endpoint, &mut body);
     let mut request = judge_client.post(&endpoint).json(&body);
     if let Some(key) = judge_key.filter(|key| !key.is_empty()) {
         request = request.bearer_auth(key);

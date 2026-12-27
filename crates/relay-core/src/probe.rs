@@ -1,4 +1,4 @@
-use crate::agent_http::with_session;
+use crate::agent_http::{apply_nous_request_tags, with_session};
 use crate::secrets::{resolve_for_provider, Credential};
 use crate::types::ModelInfo;
 use jsonc_parser::parse_to_serde_value;
@@ -823,13 +823,14 @@ async fn probe_model_cost_once(
 ) -> FreeModelCheck {
     let started = Instant::now();
     let endpoint = format!("{base}/chat/completions");
-    let body = json!({
+    let mut body = json!({
         "model": upstream,
         "stream": true,
         "stream_options": { "include_usage": true },
         "max_tokens": FREE_PROBE_MAX_TOKENS,
         "messages": [{ "role": "user", "content": FREE_PROBE_PROMPT }],
     });
+    apply_nous_request_tags(&endpoint, &mut body);
     let request = apply_auth(client.post(&endpoint).json(&body), auth_style, key);
     let request = with_session(request, &endpoint, None);
 
@@ -1087,7 +1088,7 @@ async fn probe_chat(
     };
     let model = normalize_model(&target.auth_style, &raw_model);
 
-    let (endpoint, body) = match target.auth_style.as_str() {
+    let (endpoint, mut body) = match target.auth_style.as_str() {
         "anthropic" => (
             format!("{base}/messages"),
             json!({
@@ -1114,6 +1115,7 @@ async fn probe_chat(
         ),
     };
 
+    apply_nous_request_tags(&endpoint, &mut body);
     let mut request = client.post(&endpoint).json(&body);
     request = apply_auth(request, &target.auth_style, key);
     request = with_session(request, &endpoint, None);
@@ -1617,7 +1619,8 @@ pub(crate) async fn probe_model_use_once(
     let mut kind = infer_probe_kind(auth_style, upstream);
     let mut endpoint = probe_endpoint_for(base, auth_style, kind, &model);
     for pass in 0..2 {
-        let body = probe_body_for(auth_style, kind, &model);
+        let mut body = probe_body_for(auth_style, kind, &model);
+        apply_nous_request_tags(&endpoint, &mut body);
         let mut request = client.post(&endpoint).json(&body);
         request = apply_auth(request, auth_style, key);
         request = with_session(request, &endpoint, None);

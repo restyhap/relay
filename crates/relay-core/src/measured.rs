@@ -1,7 +1,7 @@
 //! Run a scoring-bank question against one model and persist the measured
 //! throughput (ttft / cps / ok) so the operational score reflects real tests.
 
-use crate::agent_http::with_session;
+use crate::agent_http::{apply_nous_request_tags, with_session};
 use crate::scoring::{save_measured_throughput, Question};
 use crate::secrets::resolve_for_provider;
 use jsonc_parser::parse_to_serde_value;
@@ -189,13 +189,14 @@ async fn post_chat(
     prompt: &str,
 ) -> Result<String, String> {
     let endpoint = format!("{base_url}/chat/completions");
-    let body = json!({
+    let mut body = json!({
         "model": model_key,
         "stream": false,
         "max_tokens": 1400,
         "temperature": 0.7,
         "messages": [{ "role": "user", "content": prompt }],
     });
+    apply_nous_request_tags(&endpoint, &mut body);
 
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
@@ -306,12 +307,13 @@ async fn run_stream(
 ) -> MeasuredOutcome {
     let started = Instant::now();
     let endpoint = format!("{base_url}/chat/completions");
-    let body = json!({
+    let mut body = json!({
         "model": model_key,
         "stream": true,
         "max_tokens": 200,
         "messages": [{ "role": "user", "content": prompt }],
     });
+    apply_nous_request_tags(&endpoint, &mut body);
 
     let client = match reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))

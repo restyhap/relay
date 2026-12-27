@@ -5,7 +5,7 @@
 //! judge model for natural-language rubric points) and collects the
 //! verdicts.
 
-use crate::agent_http::with_session;
+use crate::agent_http::{apply_nous_request_tags, with_session};
 use crate::eval::agent::{self, AgentTrace, ToolCall};
 use crate::eval::bank::{render_prompt, select_cases};
 use crate::eval::model::Bank;
@@ -127,6 +127,7 @@ pub async fn chat_once(
         body["tools"] = json!(tools);
         body["tool_choice"] = json!("auto");
     }
+    apply_nous_request_tags(&url, &mut body);
 
     let mut attempt = 0u32;
     loop {

@@ -86,9 +86,26 @@ function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** One problem kind per row, most concrete cause first (mirrors the backend
- * `request_diag::issue_kind` so permanent ignores agree on both sides). */
+/** Map the newest runtime failure reason to the same quick-fix kind that the
+ * backend `request_diag::issue_kind` returns. */
+const LATEST_REASON_KIND: Record<string, QuickKind> = {
+  unauthorized: "key",
+  billing: "billing",
+  forbidden: "forbidden",
+  not_found: "missing",
+  rate_limited: "limited",
+  server: "upstream",
+  timeout: "upstream",
+  network: "upstream",
+  breaker: "info",
+};
+
+/** One problem kind per row, newest failure first; counts are only a fallback
+ * for older snapshots without `lastReason`. Mirrors `request_diag::issue_kind`
+ * so permanent ignores agree on both sides. */
 export function rowKind(row: DiagModelRow): QuickKind {
+  const latest = row.lastReason ? LATEST_REASON_KIND[row.lastReason] : undefined;
+  if (latest) return latest;
   if (row.unauthorized > 0) return "key";
   if (row.billing > 0) return "billing";
   if (row.forbidden > 0) return "forbidden";

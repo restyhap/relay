@@ -10,6 +10,7 @@
 use crate::discovery::discover;
 use crate::scan::scan;
 use crate::store::{data_dir, now_millis, read_json, write_bytes};
+use crate::types::ModelRelayRetest;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -455,23 +456,51 @@ pub fn snapshot_resolved(limit: usize) -> DiagSnapshot {
         .collect();
     let configs: Vec<crate::ConfigSummary> = discover(None).iter().map(scan).collect();
     let mut models: HashMap<String, bool> = HashMap::new();
+    let mut latest_tests: HashMap<String, ModelRelayRetest> = HashMap::new();
     for config in &configs {
         for provider in &config.providers {
             for model in &provider.models {
-                models.insert(format!("{}/{}", provider.id, model.id), model.disabled);
+                let key = format!("{}/{}", provider.id, model.id);
+                models.insert(key.clone(), model.disabled);
+                if let Some(retest) = model
+                    .relay
+                    .as_ref()
+                    .and_then(|relay| relay.retest.as_ref())
+                {
+                    let newer = latest_tests
+                        .get(&key)
+                        .map_or(true, |current| retest.checked_at > current.checked_at);
+                    if newer {
+                        latest_tests.insert(key, retest.clone());
+                    }
+                }
             }
         }
     }
-    apply_resolution(&mut result.summary, &steps, &models);
+    apply_resolution(&mut result.summary, &steps, &models, &latest_tests);
     apply_ignores(&mut result.summary);
     let permanent = crate::permanent_ignores::snapshot();
     apply_issue_set(&mut result.summary, &permanent.issues);
     result
 }
 
-/// Problem kinds mirror the UI's quick-fix grouping, most concrete cause
-/// first. Kept here so backend totals and the frontend cards agree.
+/// Problem kinds mirror the UI's quick-fix grouping. Use the latest failure
+/// reason so an old 403 cannot keep labeling a model as forbidden after a
+/// newer 429 or other failure; fall back to historical counts only when the
+/// latest reason is missing/unknown.
 pub fn issue_kind(row: &DiagModelRow) -> &'static str {
+    if let Some(reason) = row.last_reason.as_deref() {
+        match reason {
+            "unauthorized" => return "key",
+            "billing" => return "billing",
+            "forbidden" => return "forbidden",
+            "not_found" => return "missing",
+            "rate_limited" => return "limited",
+            "server" | "timeout" | "network" => return "upstream",
+            "breaker" => return "info",
+            _ => {}
+        }
+    }
     if row.unauthorized > 0 {
         "key"
     } else if row.billing > 0 {
@@ -563,6 +592,7 @@ fn apply_resolution(
     summary: &mut DiagSummary,
     steps: &HashSet<String>,
     models: &HashMap<String, bool>,
+    latest_tests: &HashMap<String, ModelRelayRetest>,
 ) {
     for row in &mut summary.models {
         if row.failures == 0 {
@@ -574,9 +604,18 @@ fn apply_resolution(
             .map(|disabled| !*disabled)
             .unwrap_or(false);
         let in_chain = steps.contains(&row.model);
+        // A newer passing model test supersedes older runtime failures. A
+        // runtime error after the test is still newer evidence and stays open.
+        if let Some(retest) = latest_tests.get(&row.model) {
+            let tested_at = retest.checked_at.saturating_mul(1000);
+            if retest.status == "usable" && tested_at > row.last_error_at.unwrap_or(0) {
+                row.last_ok_at = Some(row.last_ok_at.unwrap_or(0).max(tested_at));
+            }
+        }
         let recovered = row.last_ok_at.unwrap_or(0) > row.last_error_at.unwrap_or(0);
         row.resolved = !(enabled && in_chain) || recovered;
     }
+    recompute_affected(summary);
 }
 
 /// Number of failed models that are still enabled **and** used by a chain.
@@ -761,7 +800,7 @@ mod tests {
             [("a/one".to_string(), false), ("b/two".to_string(), false)]
                 .into_iter()
                 .collect();
-        apply_resolution(&mut summary, &steps, &models);
+        apply_resolution(&mut summary, &steps, &models, &HashMap::new());
         assert_eq!(summary.totals.affected_models, 2);
 
         let mut ignored = BTreeMap::new();
@@ -777,7 +816,7 @@ mod tests {
         assert_eq!(summary.totals.affected_models, 1);
 
         let mut summary = summarize(&events);
-        apply_resolution(&mut summary, &steps, &models);
+        apply_resolution(&mut summary, &steps, &models, &HashMap::new());
         apply_ignore_set(&mut summary, &BTreeMap::new());
         let one = summary
             .models
@@ -803,7 +842,7 @@ mod tests {
         let models: HashMap<String, bool> = steps.iter().map(|key| (key.clone(), false)).collect();
 
         let mut summary = summarize(&events);
-        apply_resolution(&mut summary, &steps, &models);
+        apply_resolution(&mut summary, &steps, &models, &HashMap::new());
         assert_eq!(summary.totals.affected_models, 3);
 
         let ignores = vec![crate::IssueIgnore {
@@ -845,7 +884,7 @@ mod tests {
         let steps: HashSet<String> = ["a/one".to_string()].into_iter().collect();
         let models: HashMap<String, bool> = steps.iter().map(|key| (key.clone(), false)).collect();
         let mut summary = summarize(&events);
-        apply_resolution(&mut summary, &steps, &models);
+        apply_resolution(&mut summary, &steps, &models, &HashMap::new());
         assert_eq!(issue_kind(&summary.models[0]), "limited");
 
         let ignores = vec![crate::IssueIgnore {
@@ -857,5 +896,60 @@ mod tests {
         assert!(summary.models[0].ignored);
         assert_eq!(summary.models[0].ignored_kind.as_deref(), Some("limited"));
         assert_eq!(summary.totals.affected_models, 0);
+    }
+
+    fn retest(status: &str, checked_at: u64) -> ModelRelayRetest {
+        ModelRelayRetest {
+            status: status.into(),
+            http_status: Some(200),
+            latency_ms: 500,
+            attempts: 1,
+            detail: None,
+            listed: Some(true),
+            origin: "enabled".into(),
+            checked_at,
+        }
+    }
+
+    #[test]
+    fn latest_usable_retest_supersedes_older_runtime_failures() {
+        let events = vec![
+            event(1_000, "a/one", "step", false, "forbidden", 700),
+            event(2_000, "a/one", "step", false, "forbidden", 700),
+        ];
+        let steps: HashSet<String> = ["a/one".to_string()].into_iter().collect();
+        let models: HashMap<String, bool> =
+            [("a/one".to_string(), false)].into_iter().collect();
+        let mut summary = summarize(&events);
+        let tests = HashMap::from([("a/one".to_string(), retest("usable", 3))]);
+        apply_resolution(&mut summary, &steps, &models, &tests);
+        let row = &summary.models[0];
+        assert!(row.resolved);
+        assert_eq!(row.last_ok_at, Some(3_000));
+        assert_eq!(summary.totals.affected_models, 0);
+
+        // A runtime failure after the test is newer evidence and stays open.
+        let events = vec![event(4_000, "a/one", "step", false, "rate_limited", 300)];
+        let mut summary = summarize(&events);
+        apply_resolution(&mut summary, &steps, &models, &tests);
+        assert!(!summary.models[0].resolved);
+        assert_eq!(summary.totals.affected_models, 1);
+
+        // An older test cannot clear a newer runtime failure.
+        let events = vec![event(4_000, "a/one", "step", false, "forbidden", 700)];
+        let mut summary = summarize(&events);
+        apply_resolution(&mut summary, &steps, &models, &tests);
+        assert!(!summary.models[0].resolved);
+        assert_eq!(summary.totals.affected_models, 1);
+    }
+
+    #[test]
+    fn issue_kind_uses_latest_failure_reason() {
+        let events = vec![
+            event(1_000, "a/one", "step", false, "forbidden", 700),
+            event(2_000, "a/one", "step", false, "rate_limited", 300),
+        ];
+        let summary = summarize(&events);
+        assert_eq!(issue_kind(&summary.models[0]), "limited");
     }
 }
