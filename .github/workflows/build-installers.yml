@@ -174,11 +174,24 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cd release-assets
-          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -print0 \
-            | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-          ls -lh
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+
+          root = Path("release-assets")
+          lines = []
+          for path in sorted(root.rglob("*")):
+              if not path.is_file() or path.name == "SHA256SUMS.txt":
+                  continue
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              lines.append(f"{digest}  {path.name}")
+          Path("release-assets/SHA256SUMS.txt").write_text(
+              "\n".join(lines) + "\n", encoding="utf-8"
+          )
+          print(f"checksum manifest: {len(lines)} assets")
+          PY
+          cat release-assets/SHA256SUMS.txt
+          find release-assets -type f -exec ls -lh {} +
 
       - name: Publish GitHub release
         shell: bash

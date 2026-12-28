@@ -44,6 +44,8 @@ cargo test -p relay-core
 
 多平台构建由 `.github/workflows/build-installers.yml` 在对应原生 runner 上完成；推送 `v*` tag 后自动构建并发布到 GitHub，Gitee 附件由本机执行 `scripts/mirror_gitee_release.py --tag v<版本>` 从 GitHub 回读校验后同步上传（避开 GitHub runner 到 Gitee 的写超时）。
 
+> Gitee 的 `/releases/tag/vX.Y.Z` 详情路由可能跳到源码归档页（只显示 zip/tar.gz）；安装包请从 [Gitee Releases 列表](https://gitee.com/restyhap/relay/releases) 的「下载」区域获取。
+
 ## 版本记录
 
 - **0.2.0（2026-12-21）**：模型生命周期与下架确认、运行时 404 不重试并降级到链路下一步、新模型自动发现与候选池。
