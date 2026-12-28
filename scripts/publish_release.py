@@ -12,6 +12,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -160,7 +161,7 @@ def publish_github(
                     f"GitHub asset {asset.name} already exists with size "
                     f"{existing[asset.name]}, local size {size}"
                 )
-            print(f"github: keep existing {asset.name} ({size} bytes)")
+            print(f"github: keep existing {asset.name} ({size} bytes)", flush=True)
             continue
         query = urllib.parse.urlencode({"name": asset.name})
         uploaded = request_json(
@@ -178,7 +179,7 @@ def publish_github(
         )
         if not isinstance(uploaded, dict) or uploaded.get("name") != asset.name:
             raise RuntimeError(f"GitHub upload returned unexpected result for {asset.name}")
-        print(f"github: uploaded {asset.name} ({size} bytes)")
+        print(f"github: uploaded {asset.name} ({size} bytes)", flush=True)
     return str(release.get("html_url") or f"https://github.com/{repo}/releases/tag/{tag}")
 
 
@@ -312,25 +313,56 @@ def publish_gitee(
                     f"Gitee asset {asset.name} already exists with size "
                     f"{existing[asset.name]}, local size {size}"
                 )
-            print(f"gitee: keep existing {asset.name} ({size} bytes)")
+            print(f"gitee: keep existing {asset.name} ({size} bytes)", flush=True)
             continue
         content_type = (
             "application/octet-stream" if asset.suffix.lower() != ".deb" else "application/vnd.debian.binary-package"
         )
-        uploaded = gitee_publish_request(
-            repo,
-            token,
-            f"/releases/{release_id}/attach_files",
-            method="POST",
-            multipart=(
-                {"access_token": token},
-                {"file": (asset.name, asset.read_bytes(), content_type)},
-            ),
-            timeout=600,
-        )
+        try:
+            uploaded = gitee_publish_request(
+                repo,
+                token,
+                f"/releases/{release_id}/attach_files",
+                method="POST",
+                multipart=(
+                    {"access_token": token},
+                    {"file": (asset.name, asset.read_bytes(), content_type)},
+                ),
+                timeout=300,
+            )
+        except RuntimeError:
+            # Gitee can accept the complete file but leave the HTTP response
+            # hanging until the client times out. Re-query the attachment list
+            # and treat a matching name+size as success instead of failing CI.
+            confirmed = False
+            for _ in range(5):
+                try:
+                    listed = gitee_publish_request(
+                        repo, token, f"/releases/{release_id}/attach_files"
+                    )
+                    sizes = {
+                        str(item.get("name")): int(item.get("size") or 0)
+                        for item in (listed if isinstance(listed, list) else [])
+                        if isinstance(item, dict) and item.get("name")
+                    }
+                    if sizes.get(asset.name) == size:
+                        confirmed = True
+                        break
+                except RuntimeError:
+                    pass
+                time.sleep(2)
+            if not confirmed:
+                raise
+            print(
+                f"gitee: confirmed after timeout {asset.name} ({size} bytes)",
+                flush=True,
+            )
+            existing[asset.name] = size
+            continue
         if not isinstance(uploaded, dict) or uploaded.get("name") != asset.name:
             raise RuntimeError(f"Gitee upload returned unexpected result for {asset.name}")
-        print(f"gitee: uploaded {asset.name} ({size} bytes)")
+        existing[asset.name] = size
+        print(f"gitee: uploaded {asset.name} ({size} bytes)", flush=True)
     return str(release.get("html_url") or f"https://gitee.com/{repo}/releases/tag/{tag}")
 
 
@@ -358,14 +390,14 @@ def main() -> int:
         if not token:
             raise SystemExit("GH_TOKEN/GITHUB_TOKEN is required for GitHub publishing")
         url = publish_github(args.github_repo, token, args.tag, args.title, notes, assets)
-        print(f"github_release={url}")
+        print(f"github_release={url}", flush=True)
 
     if args.gitee_repo:
         token = os.environ.get("GITEE_ACCESS_TOKEN")
         if not token:
             raise SystemExit("GITEE_ACCESS_TOKEN is required for Gitee publishing")
         url = publish_gitee(args.gitee_repo, token, args.tag, args.title, notes, assets)
-        print(f"gitee_release={url}")
+        print(f"gitee_release={url}", flush=True)
 
     return 0
 
